@@ -326,6 +326,46 @@ NO_SOURCE = "no source"
 MAX_SOURCE = 500
 
 
+VALID_UNTIL_MAX = timedelta(days=5 * 365 + 2)  # an end date can be up to 5 years ahead
+
+
+def _check_valid_until(valid_until) -> str | None:
+    """An optional end date, as UTC text (e.g. "2026-12-05T18:00:00+00:00"). None if empty.
+
+    Takes a date ("2026-12-05": the end of that day, UTC) or a date and time
+    ("2026-12-05T18:00:00Z"; without a time zone it's taken as UTC). It must be in the
+    future and no more than 5 years ahead.
+    """
+    if valid_until is None or (isinstance(valid_until, str) and not valid_until.strip()):
+        return None
+    hint = ('valid_until must be a date in UTC, e.g. "2026-12-05" or "2026-12-05T18:00:00Z"')
+    if not isinstance(valid_until, str) or len(valid_until) > 40:
+        raise MemoriaError(hint + ".")
+    text = _storable(valid_until, "valid_until").strip()
+    try:
+        if len(text) == 10:  # a date alone: the end of that day
+            ends = datetime.fromisoformat(text).replace(hour=23, minute=59, second=59)
+        else:
+            ends = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError:
+        raise MemoriaError(hint + ".") from None
+    if ends.tzinfo is None:
+        ends = ends.replace(tzinfo=timezone.utc)
+    ends = ends.astimezone(timezone.utc).replace(microsecond=0)
+    now = datetime.now(timezone.utc)
+    if ends <= now:
+        raise MemoriaError("valid_until must be in the future.")
+    if ends > now + VALID_UNTIL_MAX:
+        raise MemoriaError("valid_until can be at most 5 years ahead.")
+    return ends.isoformat()
+
+
+def is_stale(mem: dict) -> bool:
+    """True once a memory's end date has passed (memories without one never go stale)."""
+    ends = mem.get("valid_until")
+    return bool(ends) and datetime.fromisoformat(ends) <= datetime.now(timezone.utc)
+
+
 def _check_source(source) -> str | None:
     """An optional source: a URL, transaction hash, file name or short note. None if empty."""
     if source is None:
@@ -347,6 +387,8 @@ def _signed_content(mem: dict) -> bytes:
     content = {field: mem.get(field) for field in SIGNED_FIELDS}
     if mem.get("source"):  # (left out when there is none, so older signatures still match)
         content["source"] = mem["source"]
+    if mem.get("valid_until"):  # (likewise: only memories with an end date sign one)
+        content["valid_until"] = mem["valid_until"]
     if account_of(mem) != LOCAL:  # (left out for "local", so older signatures still match)
         content["account"] = account_of(mem)
     return ("memoria-memory-v1|" + json.dumps(content, sort_keys=True, ensure_ascii=False,
@@ -407,6 +449,10 @@ def _public(mem: dict) -> dict:
         "shared_with": mem.get("shared_with", []),
         # When (UTC) the agents in shared_with lose access. None: the share never expires.
         "share_expires_at": mem.get("share_expires_at"),
+        # When (UTC) the memory itself goes stale, and whether it has. None: it never does.
+        # A stale memory is kept and still readable, just ranked below fresh ones.
+        "valid_until": mem.get("valid_until"),
+        "stale": is_stale(mem),
         # True while the background worker is still adding it to Cognee's search.
         "processing": bool(mem.get("needs_sync")),
         # For a memory loaded with restore_memories: the exported memory it came from.
@@ -451,11 +497,12 @@ async def _locked(work):
 async def save_memory(agent_id: str, note: str, reason: str, topic: str,
                       confidence: str = "medium", visibility: str = "private",
                       shared_with: list[str] | None = None, account: str = LOCAL,
-                      source: str | None = None) -> dict:
+                      source: str | None = None, valid_until: str | None = None) -> dict:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
     visibility, shared_with = _check_sharing(visibility, shared_with, agent_id)
     source = _check_source(source)
+    valid_until = _check_valid_until(valid_until)
     mem = {
         "id": _new_memory_id(),
         "account": account,
@@ -466,6 +513,7 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
         "note": _require(note, "note"),
         "reason": _require(reason, "reason"),
         "source": source,
+        **({"valid_until": valid_until} if valid_until else {}),
         "history": [],
         "visibility": visibility,
         "shared_with": shared_with,
@@ -577,7 +625,7 @@ def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by,
     summaries = _summaries(found)
     if outcome:
         found = [m for m in found if _latest_result(summaries[m["id"]]) == outcome]
-    found = _ranked(found, summaries, distances)
+    found = _ranked(found, summaries, distances, stale_lower=True)
     return [_with_outcomes(m, summaries[m["id"]]) for m in found[:limit]]
 
 
@@ -634,6 +682,10 @@ OUTCOME_PRIOR = 3
 OUTCOME_MIN = 2
 OUTCOME_DISTANCE = 0.04
 OUTCOME_PLACES = 2.0
+# A stale memory (past its end date) ranks below fresh ones that match about as well:
+# more than the biggest outcome nudge, so a fresh memory of similar relevance wins.
+STALE_DISTANCE = 0.06
+STALE_PLACES = 3.0
 
 
 def _outcome_content(outcome: dict) -> bytes:
@@ -696,7 +748,7 @@ def _record(summary: dict) -> float:
 
 
 def _ranked(memories: list[dict], summaries: dict[str, dict],
-            distances: dict[str, float] | None = None) -> list[dict]:
+            distances: dict[str, float] | None = None, stale_lower: bool = False) -> list[dict]:
     """Nudge memories that helped up and ones that failed down, a little (see above).
 
     distances: each memory's search distance, for memories the search scored. Those come
@@ -708,11 +760,14 @@ def _ranked(memories: list[dict], summaries: dict[str, dict],
     def by_distance(item):
         place, mem = item
         distance = distances[mem["id"]]
-        return (distance - OUTCOME_DISTANCE * _record(summaries[mem["id"]]), distance, place)
+        stale = STALE_DISTANCE if stale_lower and is_stale(mem) else 0
+        return (distance - OUTCOME_DISTANCE * _record(summaries[mem["id"]]) + stale,
+                distance, place)
 
     def by_place(item):
         place, mem = item
-        return (place - OUTCOME_PLACES * _record(summaries[mem["id"]]), place)
+        stale = STALE_PLACES if stale_lower and is_stale(mem) else 0
+        return (place - OUTCOME_PLACES * _record(summaries[mem["id"]]) + stale, place)
     return ([mem for _, mem in sorted(enumerate(scored), key=by_distance)]
             + [mem for _, mem in sorted(enumerate(others), key=by_place)])
 
@@ -816,7 +871,7 @@ def _words(text: str) -> set[str]:
 
 async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: str,
                         confidence: str | None = None, topic: str | None = None,
-                        account: str = LOCAL) -> dict:
+                        account: str = LOCAL, valid_until: str | None = None) -> dict:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
     memory_id = _require(memory_id, "memory_id")
@@ -827,6 +882,7 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
         topic = _require(topic, "topic")
     if confidence:
         confidence = _check_confidence(confidence)
+    valid_until = _check_valid_until(valid_until)  # (left out: the end date stays as it is)
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         mem = db.get_memory(memory_id)
@@ -848,6 +904,8 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
         mem["reason"] = reason
         if confidence:
             mem["confidence"] = confidence
+        if valid_until:
+            mem["valid_until"] = valid_until
         if topic:
             mem["topic"] = topic.strip()
         mem["updated_at"] = _now()
@@ -1119,7 +1177,7 @@ EXPORT_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence
                  "reason", "source", "updated_at", "updated_by", "history", "signature",
                  # Kept so a restored copy stays marked as such: a memory of unverified
                  # origin must never come back "verified" after an export and a restore.
-                 "restored_from", "unverified_origin")
+                 "restored_from", "unverified_origin", "valid_until")
 ORIGIN_KEYS = ("signed_by", "claimed_memory_id", "claimed_created_at", "claimed_updated_at")
 OUTCOME_EXPORT_FIELDS = ("agent_id", "result", "note", "recorded_at", "signature")
 # The most memories one restore request can hold: even the smallest exported memory takes
@@ -1155,6 +1213,7 @@ async def export_memories(agent_id: str, topic: str | None = None,
                 if mem["agent_id"] == agent_id and account_of(mem) == account]
         outcomes = db.outcomes_for([mem["id"] for mem in mine])
         return [{**{field: mem[field] for field in EXPORT_FIELDS if field in mem},
+                 **({"stale": is_stale(mem)} if mem.get("valid_until") else {}),
                  "outcomes": [{field: o.get(field) for field in OUTCOME_EXPORT_FIELDS}
                               for o in outcomes.get(mem["id"], [])]}
                 for mem in mine]
@@ -1255,6 +1314,8 @@ def _check_exported_memory(mem: dict, account: str, agent: str) -> str | None:
         _when(mem.get("created_at"))
         if mem.get("updated_at") is not None:
             _when(mem["updated_at"])
+        if mem.get("valid_until") is not None:  # (it may have passed: then it's stale)
+            _when(mem["valid_until"])
         history = mem.get("history", [])
         if not isinstance(history, list) or not all(
                 isinstance(old, dict) and all(isinstance(old.get(key), str) for key in (

@@ -68,7 +68,7 @@ SCENARIOS = [
 ]
 
 
-def old_ranked(memories, summaries, distances=None):
+def old_ranked(memories, summaries, distances=None, stale_lower=False):
     """The ranking before this change, kept to compare against."""
     def key(item):
         place, mem = item

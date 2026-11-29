@@ -274,7 +274,8 @@ async def _noted(account: str, result):
 @mcp.tool()
 async def save_memory(note: str, reason: str, topic: str, ctx: Context,
                       confidence: str = "medium", visibility: str = "private",
-                      shared_with: list[str] | None = None, source: str | None = None) -> dict:
+                      shared_with: list[str] | None = None, source: str | None = None,
+                      valid_until: str | None = None) -> dict:
     """Save a note or decision to long-term memory, with the reason behind it.
 
     Add a source whenever you can, so readers can check the claim itself, not just who
@@ -291,11 +292,20 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
         source: Optional: where the information came from, so it can be checked. A URL
             ("https://..."), a transaction hash ("0x..."), a file name ("q3-report.pdf")
             or a short note ("Call with Acme's CFO, 12 Nov"). Up to 500 characters.
+        valid_until: Optional end date in UTC, e.g. "2026-12-05" (the end of that day) or
+            "2026-12-05T18:00:00Z": in the future, at most 5 years ahead. After it the
+            memory is kept but shown as "stale": true and ranked below fresh ones. It's
+            signed with the memory. Left out, the memory never goes stale.
     """
     agent_id, account = _writer(ctx)
+    await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
     return await _charged(account, agent_id, "save_memory", lambda: memoria.save_memory(
         agent_id, note, reason, topic, confidence, visibility, shared_with, account=account,
-        source=source))
+        source=source, valid_until=valid_until))
+
+
+async def _valid_until_ok(valid_until):
+    memoria._check_valid_until(valid_until)
 
 
 @mcp.tool()
@@ -385,7 +395,8 @@ async def get_outcomes(memory_id: str, ctx: Context) -> dict:
 
 @mcp.tool()
 async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context,
-                        confidence: str | None = None, topic: str | None = None) -> dict:
+                        confidence: str | None = None, topic: str | None = None,
+                        valid_until: str | None = None) -> dict:
     """Update an existing memory with new information. The old version is kept in history.
 
     The memory keeps its source, which is signed again with the new version.
@@ -399,10 +410,14 @@ async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context
         reason: Why it changed, e.g. "Price changed" or "Earlier figure was wrong".
         confidence: Optional new confidence: "low", "medium" or "high".
         topic: Optional new topic label.
+        valid_until: Optional new end date in UTC (like save_memory's). Left out, the memory
+            keeps the end date it has (or stays without one).
     """
     agent_id, account = _writer(ctx)
+    await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
     return await _charged(account, agent_id, "update_memory", lambda: memoria.update_memory(
-        agent_id, memory_id, new_note, reason, confidence, topic, account=account))
+        agent_id, memory_id, new_note, reason, confidence, topic, account=account,
+        valid_until=valid_until))
 
 
 @mcp.tool()

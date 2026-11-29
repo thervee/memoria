@@ -145,11 +145,12 @@ class Memoria:
         return _result(await self._session.call_tool(tool, args))
 
     async def save(self, note, reason, topic, confidence="medium", visibility="private",
-                   shared_with=None, source=None) -> dict:
+                   shared_with=None, source=None, valid_until=None) -> dict:
+        extra = {} if valid_until is None else {"valid_until": valid_until}
         return await self._call("save_memory", note=note, reason=reason, topic=topic,
                                 source=source,
                                 confidence=confidence, visibility=visibility,
-                                shared_with=shared_with)
+                                shared_with=shared_with, **extra)
 
     async def find(self, query, topic=None, saved_by=None, limit=5, outcome=None) -> list[dict]:
         return await self._call("find_memory", query=query, topic=topic, saved_by=saved_by,
@@ -178,9 +179,11 @@ class Memoria:
     async def balance(self) -> dict:
         return await self._call("get_balance")
 
-    async def update(self, memory_id, new_note, reason, confidence=None, topic=None) -> dict:
+    async def update(self, memory_id, new_note, reason, confidence=None, topic=None,
+                     valid_until=None) -> dict:
+        extra = {} if valid_until is None else {"valid_until": valid_until}
         return await self._call("update_memory", memory_id=memory_id, new_note=new_note,
-                                reason=reason, confidence=confidence, topic=topic)
+                                reason=reason, confidence=confidence, topic=topic, **extra)
 
     async def share(self, memory_id, visibility, shared_with=None, expires_in_days=None,
                     remove_expiry=False) -> dict:
