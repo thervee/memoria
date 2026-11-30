@@ -429,6 +429,55 @@ def test_one_account_per_email(signups):
     assert r.status_code == 400 and "already has an account" in r.json()["message"]
 
 
+@pytest.mark.parametrize("again", [
+    "a.b+1@gmail.com",       # plus-address
+    "a.b+free.credits@gmail.com",
+    "ab@gmail.com",          # Gmail ignores dots...
+    "A.B@googlemail.com",    # ...and googlemail.com is the same inbox
+    "a..b@GMAIL.COM",
+])
+def test_plus_and_dot_variations_of_a_gmail_address_are_refused(signups, again):
+    client = signups("open")
+    assert ask(client, account="newco", email="A.B@gmail.com").status_code == 202
+    verify(client, link_token(client))  # a real account now
+    r = ask(signups("open", ip="203.0.113.60"), account="another", email=again)
+    assert r.status_code == 400 and "already has an account" in r.json()["message"]
+    assert accounts.get_account("another") is None
+
+
+@pytest.mark.parametrize("again", ["dev+2@new.example", "DEV+test@New.Example"])
+def test_plus_variations_are_refused_while_a_sign_up_is_waiting(signups, again):
+    assert ask(signups("open"), account="newco", email="dev@new.example").status_code == 202
+    r = ask(signups("open", ip="203.0.113.61"), account="another", email=again)
+    assert r.status_code == 400 and "already has an account" in r.json()["message"]
+
+
+def test_dots_still_count_outside_gmail(signups):
+    """Only Gmail ignores dots: d.ev@new.example is a different inbox from dev@new.example."""
+    assert ask(signups("open"), account="newco", email="dev@new.example").status_code == 202
+    r = ask(signups("open", ip="203.0.113.62"), account="another", email="d.ev@new.example")
+    assert r.status_code == 202
+
+
+def test_a_normal_new_email_still_signs_up_and_keeps_its_address(signups):
+    client = signups("open")
+    assert ask(client, account="newco", email="A.B@gmail.com").status_code == 202
+    verify(client, link_token(client))
+    other = signups("open", ip="203.0.113.63")
+    r = ask(other, account="another", email="Someone.Else+news@gmail.com")
+    assert r.status_code == 202
+    assert other.sent[-1]["to"] == "Someone.Else+news@gmail.com"  # emailed as typed
+    verify(other, link_token(other))
+    # Saved just as before this check existed (lowercased), not reduced to its inbox.
+    assert accounts.get_account("another")["email"] == "someone.else+news@gmail.com"
+
+
+def test_same_inbox():
+    assert accounts.same_inbox(" A.B+x@GoogleMail.com ") == "ab@gmail.com"
+    assert accounts.same_inbox("a.b+x@example.com") == "a.b@example.com"
+    assert accounts.same_inbox("no-at-sign") == "no-at-sign"
+
+
 def test_failed_email_frees_the_name_and_uses_no_quota(signups):
     client = signups("open")
     r = ask(client, account="newco", email="bounce@new.example")

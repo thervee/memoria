@@ -228,11 +228,43 @@ def _later(hours: int) -> str:
             + timedelta(hours=hours)).isoformat()
 
 
+GMAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+
+
+def same_inbox(email: str) -> str:
+    """An email address reduced to the inbox it really reaches, to spot repeat sign-ups.
+
+    Lowercase; anything after a "+" before the @ dropped (a+1@x.com and a@x.com reach the
+    same inbox); and for Gmail, dots dropped and googlemail.com treated as gmail.com
+    (A.B@googlemail.com and ab@gmail.com are one inbox). Only used to compare addresses:
+    the address itself is stored and emailed as before.
+    """
+    email = (email or "").strip().lower()
+    local, at, domain = email.rpartition("@")
+    if not at:
+        return email
+    local = local.split("+", 1)[0]
+    if domain in GMAIL_DOMAINS:
+        domain = "gmail.com"
+        local = local.replace(".", "")
+    return f"{local}@{domain}"
+
+
+def _email_taken(conn, email: str, now: str) -> bool:
+    """True if an account, or a sign-up still waiting for its link, uses the same inbox."""
+    wanted = same_inbox(email)
+    taken = [row[0] for row in conn.execute("SELECT email FROM accounts WHERE email != ''")]
+    taken += [row[0] for row in conn.execute(
+        "SELECT email FROM signups WHERE used_at IS NULL AND expires_at > ?", (now,))]
+    return any(same_inbox(other) == wanted for other in taken)
+
+
 def start_signup(account: str, email: str, invite: str = "") -> str:
     """Reserve an account name for an email address until its link is clicked.
 
     Returns the secret for the email link. Nothing is created until finish_signup().
     One account per email address, counting sign-ups still waiting for their link.
+    Addresses that reach the same inbox count as the same (see same_inbox).
     """
     account = _check_name(account, "The account name")
     if account == LOCAL:
@@ -245,9 +277,7 @@ def start_signup(account: str, email: str, invite: str = "") -> str:
                 conn.execute(f"SELECT 1 FROM signups WHERE account = ? AND {waiting}",
                              (account, now)).fetchone():
             raise AccountError(f"The name '{account}' is already taken. Please choose another.")
-        if conn.execute("SELECT 1 FROM accounts WHERE lower(email) = ?", (email,)).fetchone() or \
-                conn.execute(f"SELECT 1 FROM signups WHERE email = ? AND {waiting}",
-                             (email, now)).fetchone():
+        if _email_taken(conn, email, now):
             raise AccountError("This email address already has an account, or a sign-up "
                                "waiting for its email link to be clicked.")
         if signup_mode() == "invite":
