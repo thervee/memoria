@@ -9,6 +9,10 @@ memories, their history and signatures, the agents and developer accounts; the
 activity log; and Cognee's databases), except things that can be re-created: the
 downloaded search model, logs and lock files. Memoria's database is copied with
 SQLite's own backup feature, so the copy is consistent even while it's in use.
+The agents' signing keys (the keys folder, see paths.py) are included too, under
+"keys/", exactly as they are on disk: still locked with MEMORIA_SECRET_KEY (or, on
+this laptop, Windows). Without them, restored memories couldn't be checked as signed.
+Backups are made readable by their owner only; key contents are never logged.
 
 Settings (optional, in .env):
   MEMORIA_BACKUP_DIR   where backups go (default: the "backups" folder next to this file,
@@ -36,6 +40,7 @@ EVERY = timedelta(days=1)
 SKIP_TOP = {"models", "server.log", "server.old.log", "watchdog.lock", "watchdog.pid"}
 SKIP_PARTS = {"pipeline_run_locks", "__pycache__"}
 SKIP_SUFFIXES = {".tmp", ".partial"}
+KEYS_FOLDER = "keys"  # where the signing keys go inside a backup
 # Memoria's database is copied with SQLite's own backup feature instead of as plain
 # files, so the copy is complete and consistent even while Memoria is using it.
 DB_NAME = "memoria.db"
@@ -86,8 +91,18 @@ def is_due(folder: Path | None = None, now: datetime | None = None) -> bool:
     return not times or now - max(times) >= EVERY
 
 
-def make_backup(store: Path, folder: Path | None = None, now: datetime | None = None) -> Path:
-    """Zip memory_store into the backup folder. Returns the new backup's path.
+def _private(path: Path, mode: int) -> None:
+    """Owner-only access (where the system supports it; best effort)."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def make_backup(store: Path, folder: Path | None = None, now: datetime | None = None,
+                keys: Path | None = None) -> Path:
+    """Zip memory_store (and, if given, the signing keys folder) into the backup folder.
+    Returns the new backup's path.
 
     Call it while nothing is changing the store (see memoria.paused()).
     """
@@ -96,11 +111,15 @@ def make_backup(store: Path, folder: Path | None = None, now: datetime | None = 
     if not store.exists():
         raise BackupError(f"There is no memory store at {store} to back up.")
     folder.mkdir(parents=True, exist_ok=True)
+    _private(folder, 0o700)
     final = folder / f"{PREFIX}{now:%Y-%m-%d_%H%M%S}.zip"
     partial = final.with_suffix(".zip.partial")  # only renamed once complete
 
     files = sorted(p for p in store.rglob("*")
                    if p.is_file() and _included(p.relative_to(store)))
+    key_files = sorted(p for p in keys.rglob("*")
+                       if p.is_file() and p.suffix not in SKIP_SUFFIXES) \
+        if keys is not None and keys.exists() else []
     snapshot = folder / f".{final.stem}.db.partial"
     try:
         memories = 0
@@ -111,13 +130,18 @@ def make_backup(store: Path, folder: Path | None = None, now: datetime | None = 
             "memories": memories,
             "files": len(files) + snapshot.exists(),
             "made_from": str(store),
+            **({"keys": len(key_files)} if keys is not None else {}),
         }
+        partial.touch()
+        _private(partial, 0o600)  # before anything is written into it
         with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             zf.writestr("backup_info.json", json.dumps(manifest, indent=2))
             if snapshot.exists():
                 zf.write(snapshot, Path("memory_store") / DB_NAME)
             for path in files:
                 zf.write(path, Path("memory_store") / path.relative_to(store))
+            for path in key_files:  # (the files as they are: still locked)
+                zf.write(path, Path(KEYS_FOLDER) / path.relative_to(keys))
         with zipfile.ZipFile(partial) as zf:  # read it back to be sure it's sound
             if zf.testzip() is not None:
                 raise BackupError("The backup file came out damaged.")
@@ -159,12 +183,15 @@ def info(backup: Path) -> dict:
 
 async def back_up_now() -> Path:
     """Make one backup while Memoria briefly holds all changes, then tidy old ones."""
+    import identity
     import memoria  # here, so restore_backup.py can use this file without loading Cognee
     async with memoria.paused():
-        path = await asyncio.to_thread(make_backup, memoria.STORE)
+        path = await asyncio.to_thread(make_backup, memoria.STORE, None, None,
+                                       identity.KEYS_DIR)
     removed = prune()
     details = info(path)
     memoria._log("memoria", "backup", file=path.name, memories=details["memories"],
+                 keys=details.get("keys", 0),  # how many key files, never what's in them
                  size_kb=round(path.stat().st_size / 1024), removed=[p.name for p in removed])
     return path
 

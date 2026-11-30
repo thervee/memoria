@@ -5,7 +5,9 @@ Usage:  .venv\\Scripts\\python.exe restore_backup.py            (choose from a l
 Or double-click restore_backup.bat.
 
 Memoria must be stopped first (stop_memoria.bat). Nothing is thrown away: the
-current memory_store is renamed to memory_store.old-<date> and kept.
+current memory_store is renamed to memory_store.old-<date> and kept. If the backup
+holds the agents' signing keys, they are put back too, and the current keys folder is
+kept as keys.old-<date> (both kept private to their owner; key contents are never shown).
 """
 import shutil
 import socket
@@ -18,6 +20,7 @@ from dotenv import load_dotenv
 
 import backup
 import db
+import identity
 import paths
 
 HERE = Path(__file__).resolve().parent
@@ -39,9 +42,11 @@ def check_backup(path: Path) -> dict:
                 raise backup.BackupError(f"{path.name} is damaged.")
             for name in zf.namelist():
                 parts = PurePosixPath(name).parts
-                # Every file must land inside memory_store (never "..\\something").
-                if name != "backup_info.json" and (parts[0] != "memory_store" or ".." in parts
-                                                   or name.startswith("/") or ":" in name):
+                # Every file must land inside memory_store or the keys folder
+                # (never "..\\something").
+                if name != "backup_info.json" and (
+                        parts[0] not in ("memory_store", backup.KEYS_FOLDER) or ".." in parts
+                        or name.startswith("/") or ":" in name):
                     raise backup.BackupError(f"{path.name} contains an unexpected file: {name}")
             details = backup.info(path)
     except (zipfile.BadZipFile, KeyError, OSError) as e:
@@ -49,9 +54,12 @@ def check_backup(path: Path) -> dict:
     return details
 
 
-def restore(path: Path, store: Path = STORE, now: datetime | None = None) -> Path:
-    """Put the backup in place of the store. Returns where the old store was kept."""
+def restore(path: Path, store: Path = STORE, now: datetime | None = None,
+            keys: Path | None = None) -> Path:
+    """Put the backup in place of the store (and its signing keys in place of the keys
+    folder, if it has them). Returns where the old store was kept."""
     check_backup(path)
+    keys = keys or identity.KEYS_DIR
     db.close()  # this program's own connection, if any (Windows can't move an open file)
     now = now or datetime.now()
     # Short folder names on purpose: Cognee's database paths are long, and Windows
@@ -76,6 +84,36 @@ def restore(path: Path, store: Path = STORE, now: datetime | None = None) -> Pat
         if (kept / "models").exists():
             (kept / "models").rename(restored / "models")
     restored.rename(store)
+    _restore_keys(path, keys, now)
+    return kept
+
+
+def _restore_keys(path: Path, keys: Path, now: datetime) -> Path | None:
+    """Put the backup's signing keys back. Returns where the old keys folder was kept
+    (None if the backup has no keys, e.g. one made before keys were backed up)."""
+    prefix = backup.KEYS_FOLDER + "/"
+    with zipfile.ZipFile(path) as zf:
+        members = [m for m in zf.infolist()
+                   if not m.is_dir() and m.filename.startswith(prefix)]
+        if not members:
+            return None
+        restored = keys.parent / f"{keys.name}.new"
+        kept = keys.parent / f"{keys.name}.old-{now:%Y%m%d-%H%M%S}"
+        if restored.exists():
+            raise backup.BackupError(f"{restored} is left over from an earlier restore; "
+                                     "delete it and try again.")
+        restored.mkdir(parents=True)
+        backup._private(restored, 0o700)
+        for member in members:
+            target = restored / member.filename[len(prefix):]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member) as source, open(target, "wb") as out:
+                shutil.copyfileobj(source, out)
+            backup._private(target, 0o600)
+    if keys.exists():
+        keys.rename(kept)
+    restored.rename(keys)
+    identity._registry_cache["stamp"] = None  # read the restored public keys next time
     return kept
 
 
@@ -117,6 +155,8 @@ def main() -> None:
     except backup.BackupError as e:
         sys.exit(f"Not restored: {e}")
     print(f"\nRestored {details['memories']} memories from {chosen.name}.")
+    if details.get("keys"):
+        print(f"Restored the agents' signing keys ({details['keys']} files).")
     print(f"Your previous memory store is kept at {kept}")
     print("  (delete that folder once you're happy with the restore).")
     print("Start Memoria again with start_memoria.bat.")

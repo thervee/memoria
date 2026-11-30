@@ -241,3 +241,78 @@ def test_restore_lists_backups_and_can_be_cancelled(tmp_path, backups, monkeypat
     restore_backup.main()
     out = capsys.readouterr().out
     assert "1. 16 Nov 2026" in out and "2 memories" in out and "Cancelled" in out
+
+
+def test_backup_and_restore_bring_back_the_signing_keys_so_memories_stay_verified(
+        store, backups, capsys):
+    import os
+    import shutil
+
+    import identity
+    keys = identity.KEYS_DIR
+    secret_bytes = {p.name: p.read_bytes() for p in keys.rglob("*.key")}
+    assert secret_bytes  # alice, bob and carol's keys
+
+    async def scenario():
+        mem = await m.save_memory("alice", "Keep me, signed.", "r", "test/x")
+        await settle()
+        await backup.back_up_now()
+        return mem["memory_id"]
+    mid = run(scenario())
+    path = backup.list_backups()[0]
+    inside = names(path)
+    assert "keys/public_keys.json" in inside and "keys/alice.key" in inside
+    assert backup.info(path)["keys"] == len([p for p in keys.rglob("*") if p.is_file()])
+    if os.name != "nt":  # owner-only (Windows doesn't have these permission bits)
+        assert path.stat().st_mode & 0o077 == 0
+
+    # Lose the keys: without them the memory can't be checked any more.
+    shutil.rmtree(keys)
+    identity._registry_cache["stamp"] = None
+    assert m.all_memories()[0]["verification"] == "NOT verified"
+
+    restore_backup.restore(path, store=m.STORE, now=datetime(2026, 11, 30, 9, 0))
+    assert {p.name: p.read_bytes() for p in keys.rglob("*.key")} == secret_bytes
+    restored = m.all_memories()
+    assert [x["memory_id"] for x in restored] == [mid]
+    assert restored[0]["verification"] == "verified"
+    # The keys still work for new signatures, too.
+    assert run(m.save_memory("alice", "Signed after the restore.", "r", "test/x"))[
+        "verification"] == "verified"
+    # Key contents never show up in the log or on screen.
+    screen = capsys.readouterr()
+    shown = m.ACTIVITY_FILE.read_text() + screen.out + screen.err
+    for content in secret_bytes.values():
+        assert content.decode("latin-1")[:40] not in shown
+
+
+def test_a_restore_keeps_the_previous_keys_folder(store, backups):
+    import identity
+    run(m.save_memory("alice", "Keep me.", "r", "test/x"))
+    run(backup.back_up_now())
+    (identity.KEYS_DIR / "note.txt").write_text("was here before the restore")
+    restore_backup.restore(backup.list_backups()[0], store=m.STORE,
+                           now=datetime(2026, 11, 30, 9, 0))
+    kept = identity.KEYS_DIR.parent / "keys.old-20261130-090000"
+    assert (kept / "note.txt").read_text() == "was here before the restore"
+    assert not (identity.KEYS_DIR / "note.txt").exists()
+
+
+def test_a_backup_made_before_keys_were_included_leaves_the_keys_alone(tmp_path, backups):
+    store = fill_store(tmp_path / "memory_store")
+    path = backup.make_backup(store, now=NOW)  # (no keys folder given: like older backups)
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "alice.key").write_text("locked key")
+    restore_backup.restore(path, store=store, now=datetime(2026, 11, 30, 9, 0), keys=keys)
+    assert (keys / "alice.key").read_text() == "locked key"  # untouched
+    assert not (tmp_path / "keys.old-20261130-090000").exists()
+
+
+def test_restore_refuses_key_files_that_would_land_outside_the_keys_folder(tmp_path):
+    evil = tmp_path / "memoria-backup-2026-11-16_103000.zip"
+    with zipfile.ZipFile(evil, "w") as zf:
+        zf.writestr("backup_info.json", '{"memories": 0}')
+        zf.writestr("keys/../../evil.key", "gotcha")
+    with pytest.raises(backup.BackupError, match="unexpected file"):
+        restore_backup.restore(evil, store=tmp_path / "memory_store", keys=tmp_path / "keys")
