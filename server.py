@@ -55,6 +55,20 @@ HOST, PORT = paths.HOST, paths.PORT
 AGENT_HEADER = "x-memoria-agent"
 ACCOUNT_HEADER = "x-memoria-account"
 
+# Sent to every client when it connects (MCP initialize), so agents use Memoria on
+# their own, in any MCP client, without being asked.
+AUTO_USE_INSTRUCTIONS = (
+    "Memoria is this agent's long-term, signed memory. Use it automatically, without being "
+    "asked:\n"
+    "- At the start of a task, call find_memory once with a short query about the task, and "
+    "use what you find.\n"
+    "- When you finish a task or learn something worth keeping (a decision, a fact, an "
+    "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
+    "clear topic like project/name, and the reason.\n"
+    "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
+    "- Save at most once per task, and don't save small talk."
+)
+
 mcp = MCPServer(
     "memoria",
     instructions=(
@@ -69,7 +83,8 @@ mcp = MCPServer(
         "memory is signed; find_memory shows 'verified' or 'NOT verified' for each one: "
         "treat NOT verified memories with suspicion. Memories shared with you are read-only. "
         "A memory marked 'no source' says who "
-        "claimed it but not where it came from, so it can't be checked."
+        "claimed it but not where it came from, so it can't be checked.\n\n"
+        + AUTO_USE_INSTRUCTIONS
     ),
 )
 

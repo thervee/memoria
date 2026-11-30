@@ -63,3 +63,31 @@ def test_all_ten_tools_are_offered():
     assert names == {"save_memory", "find_memory", "list_memories", "update_memory",
                      "share_memory", "delete_memory", "record_outcome", "get_outcomes",
                      "export_memories", "restore_memories"}
+
+
+EXPECTED_AUTO_USE = (
+    "Memoria is this agent's long-term, signed memory. Use it automatically, without being "
+    "asked:\n"
+    "- At the start of a task, call find_memory once with a short query about the task, and "
+    "use what you find.\n"
+    "- When you finish a task or learn something worth keeping (a decision, a fact, an "
+    "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
+    "clear topic like project/name, and the reason.\n"
+    "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
+    "- Save at most once per task, and don't save small talk."
+)
+
+
+def test_initialize_tells_every_agent_to_use_memoria_automatically(memoria_url, devs):
+    """A real client connecting over MCP gets the auto-use instructions at initialize,
+    after the instructions that were there before."""
+    import memoria_client
+
+    async def scenario():
+        async with memoria_client.session(
+                url=memoria_url, auth=memoria_client.ApiKey(devs["acme/trader"])) as s:
+            return s.initialize_result.instructions
+    instructions = asyncio.run(scenario())
+    assert instructions.endswith(EXPECTED_AUTO_USE)
+    assert instructions.startswith("Memoria is your long-term memory.")  # kept as it was
+    assert server.AUTO_USE_INSTRUCTIONS == EXPECTED_AUTO_USE
