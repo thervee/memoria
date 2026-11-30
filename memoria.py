@@ -39,6 +39,7 @@ memory is marked "processing" and find_memory finds it by its exact words.
 Nothing is lost if Memoria stops: the worker picks up unfinished work next start.
 """
 import asyncio
+import contextvars
 import ctypes
 import gc
 import json
@@ -466,6 +467,13 @@ def _public(mem: dict) -> dict:
     }
 
 
+# Set by a caller that needs to know whether a write actually started (server._charged:
+# a save or update cancelled while still waiting for the lock wrote nothing, so its
+# action is given back). _locked marks it the moment the writing thread starts.
+write_started: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "write_started", default=None)
+
+
 async def _locked(work):
     """Run a change to memories (`work`, in a worker thread) while holding _write_lock.
 
@@ -477,6 +485,9 @@ async def _locked(work):
     """
     async with _write_lock:
         task = asyncio.ensure_future(asyncio.to_thread(work))
+        marker = write_started.get()
+        if marker is not None:
+            marker["started"] = True  # from here on, the write may happen even if cancelled
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:

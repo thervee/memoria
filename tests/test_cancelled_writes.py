@@ -74,3 +74,51 @@ def test_a_refused_save_is_still_given_back(on):
         return before
     before = asyncio.run(scenario())
     assert actions() == before  # nothing was written, so the action came back
+
+
+def waiting_for_the_lock_then_cancel(make_request):
+    """Hold the write lock (as the daily backup does), send a request, cancel it while it
+    is still waiting for the lock, then let the lock go."""
+    import time
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        async with m._write_lock:
+            task = asyncio.create_task(make_request())
+            for _ in range(500):  # until the request is queued behind the held lock
+                if m._write_lock._waiters:
+                    break
+                await loop.run_in_executor(None, time.sleep, 0.01)
+            assert m._write_lock._waiters, "the request never reached the write lock"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    asyncio.run(scenario())
+
+
+def test_a_save_cancelled_while_waiting_for_the_lock_is_given_back(on):
+    import billing
+    billing.balance("acme")
+    before = actions()
+
+    class Ctx:
+        headers = {server.AGENT_HEADER: "trader", server.ACCOUNT_HEADER: "acme"}
+    waiting_for_the_lock_then_cancel(lambda: server.save_memory(
+        "Acme renews on 1 March.", "contract", "customers", Ctx()))
+    assert actions() == before  # charged, then given back: it never started writing
+    assert db.query("SELECT count(*) FROM memories WHERE account = 'acme'")[0][0] == 0
+
+
+def test_an_update_cancelled_while_waiting_for_the_lock_is_given_back(on):
+    import billing
+    mid = asyncio.run(m.save_memory("trader", "Acme renews on 1 March.", "contract",
+                                    "customers", account="acme"))["memory_id"]
+    billing.balance("acme")
+    before = actions()
+
+    class Ctx:
+        headers = {server.AGENT_HEADER: "trader", server.ACCOUNT_HEADER: "acme"}
+    waiting_for_the_lock_then_cancel(lambda: server.update_memory(
+        mid, "Acme renews on 2 March.", "moved", Ctx()))
+    assert actions() == before
+    assert db.get_memory(mid)["note"] == "Acme renews on 1 March."

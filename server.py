@@ -237,24 +237,29 @@ async def _charged(account: str, agent_id: str, tool: str, work):
     the work fails. Never charged: billing off, this laptop ("local") and the demo.
     `work` makes the action when called, so nothing runs if the balance is empty.
 
-    Saves and updates are only given back when Memoria refused them (a validation
-    error or Memoria's own error), which always happens before anything is written.
-    Any other failure, a cancelled request included, may come after the write: the
-    database write runs in a worker thread and finishes even if the request is
-    cancelled, so giving the action back then would make the save free.
+    Saves and updates are given back when Memoria refused them (a validation error or
+    Memoria's own error), which always happens before anything is written, or when they
+    failed or were cancelled before their write started (e.g. while waiting for the
+    write lock during the daily backup). Once the write has started it runs in a worker
+    thread and finishes even if the request is cancelled, so giving the action back
+    then would make the save free.
     """
     try:
         # (database work: in a worker thread, so other requests aren't held up)
         charged = await billing.in_thread(billing.charge, account, agent_id, tool)
     except billing.BillingError as e:
         raise ToolError(str(e)) from e
+    marker = {"started": False}  # memoria._locked sets it when the write begins
+    token = memoria.write_started.set(marker)
     try:
         result = await _run(work())
     except BaseException as e:
         refused = isinstance(e, ToolError)  # (_run turns Memoria's errors into ToolError)
-        if charged and (refused or tool not in WRITING_TOOLS):
+        if charged and (refused or tool not in WRITING_TOOLS or not marker["started"]):
             await billing.in_thread(billing.refund, account, agent_id, tool)
         raise
+    finally:
+        memoria.write_started.reset(token)
     return await _noted(account, result)
 
 
