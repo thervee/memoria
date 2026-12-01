@@ -4,6 +4,8 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+- Listed on the official MCP Registry as Memoria Agent.
+
 ## v0.2.1 (2026-12-01)
 
 - "Buy $MEMORIA" is now in the website's top menu on every page, including the phone menu.
