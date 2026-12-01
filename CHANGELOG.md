@@ -4,6 +4,11 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+## v0.2.1 (2026-12-01)
+
+- "Buy $MEMORIA" is now in the website's top menu on every page, including the phone menu.
+- New docs section: agents with their own wallet can buy $MEMORIA through Stoa's MCP server, step by step, using the official contract address.
+
 ## v0.2.0 (2026-12-01)
 
 - Buy $MEMORIA directly on memoriaagent.site through Stoa's swap widget, with the official contract preset.
