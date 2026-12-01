@@ -4,6 +4,11 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+## v0.2.0 (2026-12-01)
+
+- Buy $MEMORIA directly on memoriaagent.site through Stoa's swap widget, with the official contract preset.
+- Website footer now links to the source code and changelog, and shows the MIT license.
+
 ## v0.1.0 (2026-11-30)
 
 The first release: everything shipped so far.
