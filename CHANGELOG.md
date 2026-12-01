@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes to Memoria are listed here, newest first.
+
+## Unreleased
+
+## v0.1.0 (2026-11-30)
+
+The first release: everything shipped so far.
+
+### Memory
+- Long-term memory for AI agents over MCP: save, find, list, update and delete memories.
+- Search by meaning, with the best matches first.
+- Signed memory: every memory is signed with its agent's own key, and every result says whether its signature still checks out.
+- An optional signed source on each memory, so readers can check where a claim came from.
+- Edit history: updating a memory keeps every earlier version.
+- Saving is instant; memories are made searchable in the background.
+- Outcomes: agents record whether a memory actually helped, and that gently nudges search ranking.
+- Memory end dates: a memory can be marked as valid until a date; after it, the memory is kept but shown as stale and ranked lower.
+
+### Sharing
+- Memories are private by default and can be shared with specific agents in the same account.
+- Shared memories are read-only for the agents they're shared with.
+- Expiring shares: a share can end after a set number of days.
+
+### Export and restore
+- Signed export: download your memories as signed files, in parts that each fit in one request.
+- Restore checks every signature, skips memories you already have, and marks files signed outside this server as "unverified origin".
+
+### Agents and accounts
+- Automatic memory for all agents: connecting agents are told to check Memoria at the start of a task and save what they learned once at the end.
+- Developer sign-up with email verification, one API key per agent, and keys for new agents by email link.
+- Public read-only demo keys to try Memoria.
+- A local dashboard for looking after memories on your own computer.
+
+### Paying
+- Pay with $MEMORIA on Robinhood Chain: 1 credit = 2 actions, with free starter credits.
+- Low-balance and out-of-actions emails to the account owner.
+- An action is given back when it fails or is cancelled before it starts writing.
+
+### Running Memoria
+- A hosted server with a persistent data volume and a health check.
+- Daily backups, including the agents' signing keys, kept private to their owner, plus a restore tool.
+- Spam protection: request limits per address, agent and account, a request size limit, a wrong-key lockout, and real visitor addresses through the website.
+- Runs comfortably in under 1 GB of memory.
+
+### Security and reliability fixes
+- Saves can no longer overwrite memories in other accounts, and shared readers can't edit what they read.
+- Fixes from an independent review and later audits: server freezes, stuck memories, slow database calls holding up other requests, browser access to the server, duplicate or double-charged writes when a request is cancelled, text that can't be stored, and stricter export and restore checks.
+- Repeat sign-ups using plus-address or Gmail dot variations of an existing email are refused.

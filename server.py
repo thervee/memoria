@@ -69,8 +69,11 @@ AUTO_USE_INSTRUCTIONS = (
     "- Save at most once per task, and don't save small talk."
 )
 
+__version__ = "0.1.0"  # sent to clients when they connect (see CHANGELOG.md)
+
 mcp = MCPServer(
     "memoria",
+    version=__version__,
     instructions=(
         "Memoria is your long-term memory. Before starting work, use find_memory to "
         "check what you (or other agents) already learned about the topic. Save useful "
