@@ -66,9 +66,14 @@ async function loadMemories() {
   state.memories = data.memories;
   state.agents = data.agents;
   fillFilter("#filter-agent", "All agents", state.memories.map(author));
+  fillFilter("#filter-project", "All projects", state.memories.map(project));
   fillFilter("#filter-topic", "All topics", state.memories.map((m) => m.topic));
   render();
 }
+
+// A memory's project ("default" for memories saved without one).
+const project = (m) => m.project || "default";
+const projectBadge = (m) => h("span", { class: "badge project", title: "Project" }, "📁 " + project(m));
 
 function fillFilter(selector, allLabel, values) {
   const select = $(selector);
@@ -85,6 +90,7 @@ function matches(m) {
     .join(" ").toLowerCase();
   return words.every((w) => haystack.includes(w))
     && (!$("#filter-agent").value || author(m) === $("#filter-agent").value)
+    && (!$("#filter-project").value || project(m) === $("#filter-project").value)
     && (!$("#filter-topic").value || m.topic === $("#filter-topic").value)
     && (!$("#filter-verified").value || m.verification === $("#filter-verified").value);
 }
@@ -101,6 +107,7 @@ function render() {
       onclick: open, onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } },
     },
       h("div", { class: "item-top" },
+        projectBadge(m),
         h("span", { class: "badge topic" }, m.topic),
         verifiedBadge(m),
         h("span", { class: "badge" }, m.visibility === "shared" ? "👥 " + sharingText(m) : "🔒 Private"),
@@ -116,7 +123,7 @@ function render() {
   }));
 }
 
-for (const id of ["#search", "#filter-agent", "#filter-topic", "#filter-verified"]) {
+for (const id of ["#search", "#filter-agent", "#filter-project", "#filter-topic", "#filter-verified"]) {
   $(id).addEventListener("input", render);
 }
 
@@ -131,7 +138,8 @@ async function openDetail(memoryId) {
   $("#detail-body").replaceChildren(
     h("section", { class: "section" },
       h("div", { class: "row" },
-        h("span", { class: "badge topic" }, m.topic), verifiedBadge(m), confidenceBadge(m.confidence)),
+        projectBadge(m), h("span", { class: "badge topic" }, m.topic), verifiedBadge(m),
+        confidenceBadge(m.confidence)),
       h("p", { class: "full-note" }, m.note),
       h("p", { class: "reason" }, "Why: " + m.reason)),
     h("section", { class: "section" },

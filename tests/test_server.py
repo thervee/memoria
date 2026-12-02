@@ -58,11 +58,11 @@ def test_claimed_identity_without_pass_is_still_refused(keys):
     assert seen is None and status(sent) == 401
 
 
-def test_all_ten_tools_are_offered():
+def test_all_eleven_tools_are_offered():
     names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
     assert names == {"save_memory", "find_memory", "list_memories", "update_memory",
                      "share_memory", "delete_memory", "record_outcome", "get_outcomes",
-                     "export_memories", "restore_memories"}
+                     "export_memories", "restore_memories", "list_projects"}
 
 
 EXPECTED_AUTO_USE = (
@@ -73,6 +73,8 @@ EXPECTED_AUTO_USE = (
     "- When you finish a task or learn something worth keeping (a decision, a fact, an "
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
+    "- When working in a named project, pass project (e.g. the folder or git repo name) on "
+    "find_memory and save_memory; otherwise memories go in default.\n"
     "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
     "- Save at most once per task, and don't save small talk."
 )

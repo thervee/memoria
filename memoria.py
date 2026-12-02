@@ -196,6 +196,48 @@ def _touch_agent(principal: str) -> None:
         _last_seen[principal] = now
 
 
+PROJECT_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,39}$")
+DEFAULT_PROJECT = db.DEFAULT_PROJECT  # "default": where memories saved without a project go
+
+
+def _check_project(project) -> str:
+    """A project: a short slug (lowercase letters, numbers and dashes, 2-40 characters),
+    e.g. a repo or product name. None or empty means "default"."""
+    if project is None:
+        return DEFAULT_PROJECT
+    if not isinstance(project, str):
+        raise MemoriaError("project must be text, e.g. \"memoria\" or \"my-app\".")
+    project = _storable(project, "project").strip().lower()
+    if not project:
+        return DEFAULT_PROJECT
+    if not PROJECT_PATTERN.match(project):
+        raise MemoriaError("project must be 2 to 40 lowercase letters, numbers and dashes, "
+                           "starting with a letter or number, e.g. \"memoria\" or \"my-app\".")
+    return project
+
+
+def _project_filter(project) -> str | None:
+    """A project to filter by, or None (every project) when it's left out."""
+    if project is None or (isinstance(project, str) and not project.strip()):
+        return None
+    return _check_project(project)
+
+
+def _in_project(mem: dict, project: str | None) -> bool:
+    """True if the memory belongs to this project (None: any project). A named project
+    also takes "default"-project memories whose topic is "project/<slug>" or under it,
+    saved with that topic label before projects existed (see db.project_filter)."""
+    if project is None:
+        return True
+    own = mem.get("project") or DEFAULT_PROJECT
+    if own == project:
+        return True
+    if project == DEFAULT_PROJECT or own != DEFAULT_PROJECT:
+        return False
+    topic, label = (mem.get("topic") or "").lower(), f"project/{project}"
+    return topic == label or topic.startswith(label + "/")
+
+
 def _check_confidence(confidence: str) -> str:
     confidence = (confidence or "").strip().lower()
     if confidence not in CONFIDENCE_LEVELS:
@@ -303,6 +345,8 @@ def _as_text(mem: dict) -> str:
         f"Topic: {mem['topic']}",
         f"Saved by agent: {mem['agent_id']} on {mem['created_at']}",
     ]
+    if (mem.get("project") or DEFAULT_PROJECT) != DEFAULT_PROJECT:
+        lines.insert(2, f"Project: {mem['project']}")
     if mem.get("updated_at"):
         lines.append(f"Last updated by agent: {mem['updated_by']} on {mem['updated_at']}")
     lines += [
@@ -390,6 +434,8 @@ def _signed_content(mem: dict) -> bytes:
         content["source"] = mem["source"]
     if mem.get("valid_until"):  # (likewise: only memories with an end date sign one)
         content["valid_until"] = mem["valid_until"]
+    if (mem.get("project") or DEFAULT_PROJECT) != DEFAULT_PROJECT:  # (likewise: "default"
+        content["project"] = mem["project"]  # is left out, so older signatures still match)
     if account_of(mem) != LOCAL:  # (left out for "local", so older signatures still match)
         content["account"] = account_of(mem)
     return ("memoria-memory-v1|" + json.dumps(content, sort_keys=True, ensure_ascii=False,
@@ -453,6 +499,7 @@ def _public(mem: dict) -> dict:
         # When (UTC) the memory itself goes stale, and whether it has. None: it never does.
         # A stale memory is kept and still readable, just ranked below fresh ones.
         "valid_until": mem.get("valid_until"),
+        "project": mem.get("project") or DEFAULT_PROJECT,
         "stale": is_stale(mem),
         # True while the background worker is still adding it to Cognee's search.
         "processing": bool(mem.get("needs_sync")),
@@ -508,12 +555,14 @@ async def _locked(work):
 async def save_memory(agent_id: str, note: str, reason: str, topic: str,
                       confidence: str = "medium", visibility: str = "private",
                       shared_with: list[str] | None = None, account: str = LOCAL,
-                      source: str | None = None, valid_until: str | None = None) -> dict:
+                      source: str | None = None, valid_until: str | None = None,
+                      project: str | None = None) -> dict:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
     visibility, shared_with = _check_sharing(visibility, shared_with, agent_id)
     source = _check_source(source)
     valid_until = _check_valid_until(valid_until)
+    project = _check_project(project)  # (left out: "default")
     mem = {
         "id": _new_memory_id(),
         "account": account,
@@ -525,6 +574,7 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
         "reason": _require(reason, "reason"),
         "source": source,
         **({"valid_until": valid_until} if valid_until else {}),
+        "project": project,
         "history": [],
         "visibility": visibility,
         "shared_with": shared_with,
@@ -550,12 +600,15 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
 
 async def find_memory(agent_id: str, query: str, topic: str | None = None,
                       saved_by: str | None = None, limit: int = 5,
-                      account: str = LOCAL, outcome: str | None = None) -> list[dict]:
+                      account: str = LOCAL, outcome: str | None = None,
+                      project: str | None = None) -> list[dict]:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     outcome = _check_outcome_filter(outcome)
     query = _require(query, "query")
+    project = _project_filter(project)  # (left out: every project)
     limit = max(1, min(int(limit or 5), 20))
-    _log(identity.principal(account, agent_id), "find", query=query, topic=topic, saved_by=saved_by)
+    _log(identity.principal(account, agent_id), "find", query=query, topic=topic, saved_by=saved_by,
+         **({"project": project} if project else {}))
     _kick()  # finish any work left over from before Memoria was restarted
 
     def wanted(mem: dict) -> bool:
@@ -565,7 +618,7 @@ async def find_memory(agent_id: str, query: str, topic: str | None = None,
             return False
         if saved_by and saved_by.strip().lower() != mem["agent_id"]:
             return False
-        return True
+        return _in_project(mem, project)
 
     # 1. Ask Cognee for the stored passages closest in meaning to the question.
     #    (If none of this account's memories are in Cognee yet, there's nothing to search.)
@@ -575,7 +628,8 @@ async def find_memory(agent_id: str, query: str, topic: str | None = None,
         # Note which memories are still being processed NOW: if one finishes while the
         # search runs, it's still found by its words (step 2) instead of slipping through.
         waiting = [mem["id"] for mem in db.visible_memories(account, agent_id, waiting=True,
-                                                            topic=topic, saved_by=saved_by)]
+                                                            topic=topic, saved_by=saved_by,
+                                                            project=project)]
         return db.has_searchable(account), waiting
     searchable, waiting_at_start = await asyncio.to_thread(before_searching)
     if searchable:
@@ -588,11 +642,11 @@ async def find_memory(agent_id: str, query: str, topic: str | None = None,
     # The rest is database work and signature checks: do it in a worker thread, so other
     # requests aren't held up while it runs.
     return await asyncio.to_thread(_find_in_database, chunks, wanted, query, agent_id, account,
-                                   topic, saved_by, limit, outcome, waiting_at_start)
+                                   topic, saved_by, limit, outcome, waiting_at_start, project)
 
 
 def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by, limit,
-                      outcome, waiting_at_start=()) -> list[dict]:
+                      outcome, waiting_at_start=(), project=None) -> list[dict]:
     found: list[dict] = []
     distances: dict[str, float] = {}  # each found memory's closest passage (lower is closer)
     if chunks:
@@ -615,7 +669,7 @@ def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by,
     #    old version): find them by the words of the question instead.
     words = _words(query)
     waiting = db.visible_memories(account, agent_id, waiting=True, topic=topic,
-                                  saved_by=saved_by)
+                                  saved_by=saved_by, project=project)
     seen = {mem["id"] for mem in waiting}
     waiting += [mem for mem in (db.get_memory(i) for i in waiting_at_start if i not in seen)
                 if mem]  # finished processing while the search ran
@@ -624,12 +678,12 @@ def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by,
                 and words & _words(f"{mem['topic']} {mem['note']} {mem['reason']}"):
             found.append(mem)
 
-    # 3. If a topic was given, top up with the newest memories on that topic (the agent
-    #    asked for that topic, so these aren't unrelated; the relevance threshold applies
-    #    to the search in step 1).
-    if topic and len(found) < limit:
+    # 3. If a topic or project was given, top up with the newest memories on that topic or
+    #    in that project (the agent asked for it, so these aren't unrelated; the relevance
+    #    threshold applies to the search in step 1).
+    if (topic or project) and len(found) < limit:
         for mem in db.visible_memories(account, agent_id, topic=topic, saved_by=saved_by,
-                                       limit=limit + len(found)):
+                                       limit=limit + len(found), project=project):
             if mem not in found and wanted(mem):
                 found.append(mem)
 
@@ -645,7 +699,7 @@ LIST_DEFAULT, LIST_MAX = 20, 100
 
 async def list_memories(agent_id: str, topic: str | None = None, saved_by: str | None = None,
                         limit: int = LIST_DEFAULT, account: str = LOCAL,
-                        outcome: str | None = None) -> list[dict]:
+                        outcome: str | None = None, project: str | None = None) -> list[dict]:
     """The memories this agent may read (its own, plus ones shared with it), newest first.
 
     topic matches that topic and everything under it ("customers/" or "customers" also
@@ -660,16 +714,24 @@ async def list_memories(agent_id: str, topic: str | None = None, saved_by: str |
     except (TypeError, ValueError):
         raise MemoriaError(f"limit must be a number from 1 to {LIST_MAX}.") from None
     outcome = _check_outcome_filter(outcome)
+    project = _project_filter(project)  # (left out: every project)
     _log(identity.principal(account, agent_id), "list", topic=topic, saved_by=saved_by,
-         **({"outcome": outcome} if outcome else {}))
+         **({"outcome": outcome} if outcome else {}), **({"project": project} if project else {}))
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         found = [m for m in db.visible_memories(account, agent_id, topic_under=topic,
                                                 saved_by=saved_by, limit=limit,
-                                                latest_outcome=outcome)
+                                                latest_outcome=outcome, project=project)
                  if can_see(m, agent_id, account)]
         summaries = _summaries(found)
         return [_with_outcomes(m, summaries[m["id"]]) for m in _ranked(found, summaries)]
     return await asyncio.to_thread(in_database)
+
+
+async def list_projects(agent_id: str, account: str = LOCAL) -> dict:
+    """The projects this agent can see (its own memories plus ones shared with it):
+    "default" first, then the rest alphabetically."""
+    agent_id = await asyncio.to_thread(check_agent, agent_id, account)
+    return {"projects": await asyncio.to_thread(db.projects_for, account, agent_id)}
 
 
 # ---------- outcomes: did a memory actually help? ----------
@@ -882,7 +944,8 @@ def _words(text: str) -> set[str]:
 
 async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: str,
                         confidence: str | None = None, topic: str | None = None,
-                        account: str = LOCAL, valid_until: str | None = None) -> dict:
+                        account: str = LOCAL, valid_until: str | None = None,
+                        project: str | None = None) -> dict:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
     memory_id = _require(memory_id, "memory_id")
@@ -894,6 +957,7 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
     if confidence:
         confidence = _check_confidence(confidence)
     valid_until = _check_valid_until(valid_until)  # (left out: the end date stays as it is)
+    project = None if project is None else _check_project(project)  # (left out: kept)
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         mem = db.get_memory(memory_id)
@@ -917,6 +981,8 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
             mem["confidence"] = confidence
         if valid_until:
             mem["valid_until"] = valid_until
+        if project is not None:
+            mem["project"] = project
         if topic:
             mem["topic"] = topic.strip()
         mem["updated_at"] = _now()
@@ -1188,7 +1254,7 @@ EXPORT_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence
                  "reason", "source", "updated_at", "updated_by", "history", "signature",
                  # Kept so a restored copy stays marked as such: a memory of unverified
                  # origin must never come back "verified" after an export and a restore.
-                 "restored_from", "unverified_origin", "valid_until")
+                 "restored_from", "unverified_origin", "valid_until", "project")
 ORIGIN_KEYS = ("signed_by", "claimed_memory_id", "claimed_created_at", "claimed_updated_at")
 OUTCOME_EXPORT_FIELDS = ("agent_id", "result", "note", "recorded_at", "signature")
 # The most memories one restore request can hold: even the smallest exported memory takes
@@ -1206,7 +1272,7 @@ def _export_content(export: dict) -> bytes:
 
 
 async def export_memories(agent_id: str, topic: str | None = None,
-                          account: str = LOCAL) -> dict:
+                          account: str = LOCAL, project: str | None = None) -> dict:
     """Every memory this agent wrote (optionally only one topic and those under it), as
     signed export files ("parts"). Memories shared with it by others are never included.
 
@@ -1216,11 +1282,12 @@ async def export_memories(agent_id: str, topic: str | None = None,
     """
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     topic = (topic or "").strip() or None
+    project = _project_filter(project)  # (left out: every project)
     who = identity.principal(account, agent_id)
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         mine = [mem for mem in db.visible_memories(account, agent_id, topic_under=topic,
-                                                   saved_by=agent_id)
+                                                   saved_by=agent_id, project=project)
                 if mem["agent_id"] == agent_id and account_of(mem) == account]
         outcomes = db.outcomes_for([mem["id"] for mem in mine])
         return [{**{field: mem[field] for field in EXPORT_FIELDS if field in mem},
@@ -1327,6 +1394,9 @@ def _check_exported_memory(mem: dict, account: str, agent: str) -> str | None:
             _when(mem["updated_at"])
         if mem.get("valid_until") is not None:  # (it may have passed: then it's stale)
             _when(mem["valid_until"])
+        # A project, if any, must be a valid slug (older exports have none: "default").
+        if mem.get("project") is not None and _check_project(mem["project"]) != mem["project"]:
+            return "its project isn't valid"
         history = mem.get("history", [])
         if not isinstance(history, list) or not all(
                 isinstance(old, dict) and all(isinstance(old.get(key), str) for key in (

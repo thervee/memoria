@@ -145,20 +145,29 @@ class Memoria:
         return _result(await self._session.call_tool(tool, args))
 
     async def save(self, note, reason, topic, confidence="medium", visibility="private",
-                   shared_with=None, source=None, valid_until=None) -> dict:
+                   shared_with=None, source=None, valid_until=None, project=None) -> dict:
         extra = {} if valid_until is None else {"valid_until": valid_until}
+        if project is not None:
+            extra["project"] = project
         return await self._call("save_memory", note=note, reason=reason, topic=topic,
                                 source=source,
                                 confidence=confidence, visibility=visibility,
                                 shared_with=shared_with, **extra)
 
-    async def find(self, query, topic=None, saved_by=None, limit=5, outcome=None) -> list[dict]:
+    async def find(self, query, topic=None, saved_by=None, limit=5, outcome=None,
+                   project=None) -> list[dict]:
+        extra = {} if project is None else {"project": project}
         return await self._call("find_memory", query=query, topic=topic, saved_by=saved_by,
-                                limit=limit, outcome=outcome)
+                                limit=limit, outcome=outcome, **extra)
 
-    async def list(self, topic=None, saved_by=None, limit=20, outcome=None) -> list[dict]:
+    async def list(self, topic=None, saved_by=None, limit=20, outcome=None,
+                   project=None) -> list[dict]:
+        extra = {} if project is None else {"project": project}
         return await self._call("list_memories", topic=topic, saved_by=saved_by, limit=limit,
-                                outcome=outcome)
+                                outcome=outcome, **extra)
+
+    async def list_projects(self) -> dict:
+        return await self._call("list_projects")
 
     async def record_outcome(self, memory_id, result, note="") -> dict:
         return await self._call("record_outcome", memory_id=memory_id, result=result, note=note)
@@ -180,8 +189,10 @@ class Memoria:
         return await self._call("get_balance")
 
     async def update(self, memory_id, new_note, reason, confidence=None, topic=None,
-                     valid_until=None) -> dict:
+                     valid_until=None, project=None) -> dict:
         extra = {} if valid_until is None else {"valid_until": valid_until}
+        if project is not None:
+            extra["project"] = project
         return await self._call("update_memory", memory_id=memory_id, new_note=new_note,
                                 reason=reason, confidence=confidence, topic=topic, **extra)
 
@@ -196,8 +207,9 @@ class Memoria:
     async def delete(self, memory_id) -> dict:
         return await self._call("delete_memory", memory_id=memory_id)
 
-    async def export(self, topic=None) -> dict:
-        return await self._call("export_memories", topic=topic)
+    async def export(self, topic=None, project=None) -> dict:
+        extra = {} if project is None else {"project": project}
+        return await self._call("export_memories", topic=topic, **extra)
 
     async def restore(self, export) -> dict:
         return await self._call("restore_memories", export=export)

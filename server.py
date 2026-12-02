@@ -65,6 +65,8 @@ AUTO_USE_INSTRUCTIONS = (
     "- When you finish a task or learn something worth keeping (a decision, a fact, an "
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
+    "- When working in a named project, pass project (e.g. the folder or git repo name) on "
+    "find_memory and save_memory; otherwise memories go in default.\n"
     "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
     "- Save at most once per task, and don't save small talk."
 )
@@ -298,7 +300,7 @@ async def _noted(account: str, result):
 async def save_memory(note: str, reason: str, topic: str, ctx: Context,
                       confidence: str = "medium", visibility: str = "private",
                       shared_with: list[str] | None = None, source: str | None = None,
-                      valid_until: str | None = None) -> dict:
+                      valid_until: str | None = None, project: str | None = None) -> dict:
     """Save a note or decision to long-term memory, with the reason behind it.
 
     Add a source whenever you can, so readers can check the claim itself, not just who
@@ -319,22 +321,31 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
             "2026-12-05T18:00:00Z": in the future, at most 5 years ahead. After it the
             memory is kept but shown as "stale": true and ranked below fresh ones. It's
             signed with the memory. Left out, the memory never goes stale.
+        project: Optional: which project this memory belongs to, as a short slug (2-40
+            lowercase letters, numbers and dashes), e.g. the folder or git repo name you're
+            working in, like "memoria" or "my-app". It keeps one project's memories apart
+            from another's. Left out, the memory goes in the "default" project. It's signed with the memory.
     """
     agent_id, account = _writer(ctx)
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
+    await _run(_project_ok(project))          # and so is a bad project
     return await _charged(account, agent_id, "save_memory", lambda: memoria.save_memory(
         agent_id, note, reason, topic, confidence, visibility, shared_with, account=account,
-        source=source, valid_until=valid_until))
+        source=source, valid_until=valid_until, project=project))
 
 
 async def _valid_until_ok(valid_until):
     memoria._check_valid_until(valid_until)
 
 
+async def _project_ok(project):
+    memoria._project_filter(project)
+
+
 @mcp.tool()
 async def find_memory(query: str, ctx: Context, topic: str | None = None,
                       saved_by: str | None = None, limit: int = 5,
-                      outcome: str | None = None) -> list[dict]:
+                      outcome: str | None = None, project: str | None = None) -> list[dict]:
     """Search past memories by topic or question. Best matches come first.
 
     Only returns memories you are allowed to read: your own, plus ones shared with you.
@@ -351,15 +362,21 @@ async def find_memory(query: str, ctx: Context, topic: str | None = None,
         limit: How many memories to return (1-20).
         outcome: Optional: only memories whose latest outcome is "success", "failure",
             "mixed", or "none" (no outcome recorded yet).
+        project: Optional: only search this project, e.g. the folder or git repo name you're
+            working in. It also finds older memories saved with the topic "project/<name>".
+            Left out, every project is searched.
     """
     agent_id, account = _agent(ctx)
+    await _run(_project_ok(project))  # a bad project is refused before any charge
     return await _charged(account, agent_id, "find_memory", lambda: memoria.find_memory(
-        agent_id, query, topic, saved_by, limit, account=account, outcome=outcome))
+        agent_id, query, topic, saved_by, limit, account=account, outcome=outcome,
+        project=project))
 
 
 @mcp.tool()
 async def list_memories(ctx: Context, topic: str | None = None, saved_by: str | None = None,
-                        limit: int = 20, outcome: str | None = None) -> list[dict]:
+                        limit: int = 20, outcome: str | None = None,
+                        project: str | None = None) -> list[dict]:
     """List the memories you are allowed to read, newest first (no search question needed).
 
     Only lists your own memories plus ones shared with you. Each memory comes with its
@@ -373,12 +390,28 @@ async def list_memories(ctx: Context, topic: str | None = None, saved_by: str | 
         limit: How many memories to return (1-100, default 20).
         outcome: Optional: only memories whose latest outcome is "success", "failure",
             "mixed", or "none" (no outcome recorded yet).
+        project: Optional: only this project (it also lists older memories saved with the
+            topic "project/<name>"). Left out, every project is listed.
     """
     agent_id, account = _agent(ctx)
     if demo.is_read_only(account):  # the public demo keys may only use find_memory
         raise ToolError("The demo key can only use find_memory.")
+    await _run(_project_ok(project))  # a bad project is refused before any charge
     return await _charged(account, agent_id, "list_memories", lambda: memoria.list_memories(
-        agent_id, topic, saved_by, limit, account=account, outcome=outcome))
+        agent_id, topic, saved_by, limit, account=account, outcome=outcome, project=project))
+
+
+@mcp.tool()
+async def list_projects(ctx: Context) -> dict:
+    """List the projects you have memories in (your own, plus ones shared with you).
+
+    "default" (memories saved without a project) comes first, then the rest
+    alphabetically. Free: it uses no billing actions.
+    """
+    agent_id, account = _agent(ctx)
+    if demo.is_read_only(account):  # the public demo keys may only use find_memory
+        raise ToolError("The demo key can only use find_memory.")
+    return await _noted(account, await _run(memoria.list_projects(agent_id, account=account)))
 
 
 @mcp.tool()
@@ -419,7 +452,7 @@ async def get_outcomes(memory_id: str, ctx: Context) -> dict:
 @mcp.tool()
 async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context,
                         confidence: str | None = None, topic: str | None = None,
-                        valid_until: str | None = None) -> dict:
+                        valid_until: str | None = None, project: str | None = None) -> dict:
     """Update an existing memory with new information. The old version is kept in history.
 
     The memory keeps its source, which is signed again with the new version.
@@ -435,12 +468,15 @@ async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context
         topic: Optional new topic label.
         valid_until: Optional new end date in UTC (like save_memory's). Left out, the memory
             keeps the end date it has (or stays without one).
+        project: Optional: move the memory to this project (a short slug, like save_memory's).
+            Left out, it stays in the project it's in.
     """
     agent_id, account = _writer(ctx)
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
+    await _run(_project_ok(project))          # and so is a bad project
     return await _charged(account, agent_id, "update_memory", lambda: memoria.update_memory(
         agent_id, memory_id, new_note, reason, confidence, topic, account=account,
-        valid_until=valid_until))
+        valid_until=valid_until, project=project))
 
 
 @mcp.tool()
@@ -473,7 +509,8 @@ async def share_memory(memory_id: str, visibility: str, ctx: Context,
 
 
 @mcp.tool()
-async def export_memories(ctx: Context, topic: str | None = None) -> dict:
+async def export_memories(ctx: Context, topic: str | None = None,
+                          project: str | None = None) -> dict:
     """Download every memory you wrote as signed export files (JSON), to keep or to load
     back later with restore_memories.
 
@@ -486,10 +523,12 @@ async def export_memories(ctx: Context, topic: str | None = None) -> dict:
 
     Args:
         topic: Optional: only this topic and the topics under it, e.g. "customers".
+        project: Optional: only this project. Left out, every project is exported.
     """
     agent_id, account = _writer(ctx)
+    await _run(_project_ok(project))  # a bad project is refused before any charge
     return await _charged(account, agent_id, "export_memories", lambda: memoria.export_memories(
-        agent_id, topic, account=account))
+        agent_id, topic, account=account, project=project))
 
 
 @mcp.tool()

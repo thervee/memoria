@@ -43,7 +43,7 @@ import paths
 
 HERE = Path(__file__).resolve().parent
 DB_FILE = paths.STORE / "memoria.db"
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 # Stop sending a memory to Cognee after this many failed tries (it stays "processing"
 # and is still found by its exact words). Saving a new version gives it fresh tries.
 SYNC_GIVE_UP = 5
@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS memories (
     restored_from TEXT,                         -- for a restored copy: the exported memory's ID
     unverified_origin TEXT,                     -- JSON: restored from a file signed by an agent
                                                 -- not on this server (what the file claimed)
-    valid_until   TEXT                          -- UTC time the memory goes stale (none: never)
+    valid_until   TEXT,                         -- UTC time the memory goes stale (none: never)
+    project       TEXT NOT NULL DEFAULT 'default'  -- keeps one repo's or product's memories apart
 );
 CREATE INDEX IF NOT EXISTS memories_by_owner ON memories(account, agent_id);
 CREATE INDEX IF NOT EXISTS memories_waiting ON memories(needs_sync) WHERE needs_sync = 1;
@@ -205,7 +206,7 @@ CREATE TABLE IF NOT EXISTS wallet_proofs (
 
 MEMORY_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence", "note",
                  "reason", "source", "updated_at", "updated_by", "visibility", "shared_with", "share_expires_at",
-                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "needs_sync", "sync_version", "processed", "added_version",
+                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "project", "needs_sync", "sync_version", "processed", "added_version",
                  "data_id", "dataset_id")
 JSON_FIELDS = {"shared_with": [], "signature": None, "history": [], "unverified_origin": None}
 TRUE_FALSE_FIELDS = ("needs_sync", "processed")
@@ -260,6 +261,13 @@ def connection() -> sqlite3.Connection:
             # Version 11 added memory end dates; older memories have none (never stale).
             if "valid_until" not in memory_columns:
                 conn.execute("ALTER TABLE memories ADD COLUMN valid_until TEXT")
+            # Version 12 added projects; older memories are in the "default" project.
+            if "project" not in memory_columns:
+                conn.execute("ALTER TABLE memories ADD COLUMN project TEXT NOT NULL "
+                             "DEFAULT 'default'")
+            # (made here, not in SCHEMA: an older database only has the column from now on)
+            conn.execute("CREATE INDEX IF NOT EXISTS memories_by_project "
+                         "ON memories(account, project)")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             _import_json_files(conn, DB_FILE.parent)
             _state.update(path=DB_FILE, conn=conn)
@@ -315,6 +323,8 @@ def _to_row(mem: dict) -> list:
             value = value or "local"
         elif field == "visibility":
             value = value or "private"
+        elif field == "project":
+            value = value or DEFAULT_PROJECT
         elif field == "sync_version":
             value = int(value or 0)
         values.append(value)
@@ -451,20 +461,61 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+DEFAULT_PROJECT = "default"  # the project of every memory saved without one
+
+
+def _readable_by(account: str, agent_id: str) -> tuple[str, list]:
+    """SQL (and its parameters) for: memories this agent may read (its own, plus ones
+    shared with it whose sharing hasn't expired)."""
+    return ("account = ? AND (agent_id = ? OR (visibility = 'shared'"
+            " AND (share_expires_at IS NULL OR share_expires_at > ?)"
+            " AND EXISTS (SELECT 1 FROM json_each(memories.shared_with) WHERE value = ?)))",
+            [account, agent_id, _utc_now(), agent_id])
+
+
+def project_filter(project: str) -> tuple[str, list]:
+    """SQL (and its parameters) for: memories in this project.
+
+    For a named project this also takes "default"-project memories whose topic is
+    "project/<slug>" or under it: memories saved with that topic label before projects
+    existed (e.g. memoria-agent's session summaries). No other default memories.
+    """
+    if project == DEFAULT_PROJECT:
+        return "project = ?", [project]
+    label = f"project/{project}"
+    return ("(project = ? OR (project = ? AND (lower(topic) = ? OR "
+            "substr(lower(topic), 1, ?) = ?)))",
+            [project, DEFAULT_PROJECT, label, len(label) + 1, label + "/"])
+
+
+def projects_for(account: str, agent_id: str) -> list[str]:
+    """The projects this agent can see (its own memories plus unexpired shares):
+    "default" first, then the rest alphabetically. Only real project values."""
+    readable, params = _readable_by(account, agent_id)
+    found = {row[0] for row in query(
+        f"SELECT DISTINCT project FROM memories WHERE {readable}", params)}
+    return ([DEFAULT_PROJECT] if DEFAULT_PROJECT in found else []) + sorted(
+        found - {DEFAULT_PROJECT})
+
+
 def visible_memories(account: str, agent_id: str, *, waiting: bool = False,
                      topic: str | None = None, saved_by: str | None = None,
                      limit: int | None = None, topic_under: str | None = None,
-                     latest_outcome: str | None = None) -> list[dict]:
+                     latest_outcome: str | None = None,
+                     project: str | None = None) -> list[dict]:
     """Memories this agent may read (its own, plus ones shared with it whose sharing
     hasn't expired), newest first.
 
     topic: topics containing this text. topic_under: this topic and everything under it
     ("customers" matches "customers" and "customers/acme", not "customers-old").
+    project: only this project (see project_filter); None means every project.
     """
-    sql = ["SELECT * FROM memories WHERE account = ? AND (agent_id = ? OR (visibility = 'shared'"
-           " AND (share_expires_at IS NULL OR share_expires_at > ?)"
-           " AND EXISTS (SELECT 1 FROM json_each(memories.shared_with) WHERE value = ?)))"]
-    params: list = [account, agent_id, _utc_now(), agent_id]
+    readable, params = _readable_by(account, agent_id)
+    sql = [f"SELECT * FROM memories WHERE {readable}"]
+    if project:
+        in_project, more = project_filter(project)
+        sql.append(f"AND {in_project}")
+        params += more
     if waiting:
         sql.append("AND needs_sync = 1")
     if topic:

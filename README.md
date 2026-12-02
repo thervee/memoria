@@ -44,6 +44,7 @@ It opens straight away, with no password, and runs whenever Memoria runs.
 | `get_outcomes` | Every outcome recorded for a memory, newest first, each with its signature check |
 | `export_memories` | Downloads every memory you wrote (optionally one topic) as signed JSON parts |
 | `restore_memories` | Loads an export file back into your account, after checking every signature |
+| `list_projects` | Lists the projects you have memories in (`default` first, then the rest alphabetically). Free |
 
 Every memory is labelled with: the agent ID that wrote it, when it was saved or updated, its topic and its confidence.
 
@@ -62,8 +63,8 @@ until `MEMORIA_BILLING=on`; with it off, nothing changes and the payment tools a
 - **Price:** 1 credit = 10,000 $MEMORIA = 2 actions. Balances are kept in actions.
 - **What costs 1 action:** `save_memory`, `update_memory`, `find_memory`, `list_memories`, `get_outcomes`
   and `export_memories`; `restore_memories` costs 1 action per memory restored.
-  **Free:** `record_outcome`, `share_memory`, `delete_memory`, `get_balance`, `wallet_challenge`,
-  `link_wallet` and `claim_payment`. A failed action is given back. With 4 actions or fewer left,
+  **Free:** `record_outcome`, `share_memory`, `delete_memory`, `list_projects`, `get_balance`,
+  `wallet_challenge`, `link_wallet` and `claim_payment`. A failed action is given back. With 4 actions or fewer left,
   every tool's result carries a short "balance low" note with the pay page link.
 - **Starter credits:** every account gets 10 credits (20 actions) once, including accounts made
   before billing was turned on. This laptop's "local" account and the public demo are never charged.
@@ -132,6 +133,23 @@ the pass is made with the agent's secret key and is valid for 1 hour. `make_toke
 one. Claude Code runs it automatically when it connects, and the bridge and Python helper make their
 own. Requests without a valid pass get "401" and
 are refused, and an agent can't claim another agent's ID.
+
+## Projects
+A memory can belong to a **project**, so work for one repo or product stays apart from another.
+A project is a short slug: 2 to 40 lowercase letters, numbers and dashes (e.g. `memoria`, `my-app`).
+- `save_memory` takes an optional `project`. Left out, the memory goes in the `default` project,
+  so everything saved before projects existed is in `default` and works exactly as before.
+- `find_memory`, `list_memories` and `export_memories` take an optional `project` too. Given, they
+  only return that project; left out, they return every project you can read, as before.
+- For a named project, they also include `default` memories whose topic is `project/<slug>` (or
+  under it), the label agents used before projects existed. No other `default` memories.
+- `update_memory` can move a memory to another project; left out, it stays where it is.
+- `list_projects` (free) lists the projects you can see. The dashboard shows each memory's project
+  and can filter by it.
+
+A named project is signed with the memory, so changing it breaks the signature. Memories in
+`default` are signed exactly as before, so older signatures still check out. Project is separate
+from topic: topic stays a free-text label.
 
 ## Sharing
 Every memory is either:
@@ -385,7 +403,7 @@ database in a single file, built into Python, with nothing to install or run).
   `manage_accounts.py`. To look inside, any SQLite viewer works (e.g. "DB Browser for SQLite").
 
 ## Tests
-220 automatic tests check the rules that matter most: login passes, signatures, privacy and sharing,
+567 automatic tests check the rules that matter most: login passes, signatures, privacy and sharing,
 who may delete, connecting agents (the bridge and Python helper), the background worker (including
 retries after failures), backups and restoring them, the dashboard's safety checks, and hosting:
 developer accounts and API keys, keeping each developer's memories apart, spam protection and sign-up,
