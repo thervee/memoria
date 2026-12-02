@@ -4,6 +4,8 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+## v0.3.0 (2026-12-02)
+
 - Listed on the official MCP Registry as Memoria Agent.
 - Projects: keep each repo's or product's memories apart with an optional, signed project on save, find, list, update and export, plus a free list_projects tool. Memories saved without one stay in "default" and work as before.
 
