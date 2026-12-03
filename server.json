@@ -3,7 +3,7 @@
   "name": "io.github.thervee/memoria",
   "title": "Memoria Agent",
   "description": "Signed long-term memory for AI agents. Every memory carries its signature and source.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "repository": {
     "url": "https://github.com/thervee/memoria",
     "source": "github"
