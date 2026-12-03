@@ -238,6 +238,55 @@ def _in_project(mem: dict, project: str | None) -> bool:
     return topic == label or topic.startswith(label + "/")
 
 
+# ---------- word-search-only topics ----------
+#
+# Each account can list topic prefixes whose memories are never sent to Cognee: no add,
+# update or graph-building run, so Google Gemini (which builds the graph) never sees their
+# text. They're kept in Memoria's database like any memory and found by word search only.
+# A prefix matches that topic and everything under it, like list_memories' topic filter:
+# "sigil" matches "sigil" and "sigil/receipts", not "sigilvault" or "mysigil".
+
+WORD_SEARCH_MAX = 50  # prefixes per account
+
+
+def _topic_key(topic) -> str:
+    """A topic as it's matched against prefixes: lowercase, no surrounding spaces or
+    trailing slashes."""
+    return str(topic or "").strip().lower().rstrip("/").strip()
+
+
+def _check_word_search_prefix(prefix) -> str:
+    if not isinstance(prefix, str):
+        raise MemoriaError("Each word-search-only topic must be text, e.g. \"sigil\".")
+    prefix = _topic_key(_storable(prefix, "topic"))
+    if not prefix:
+        raise MemoriaError("A word-search-only topic can't be empty.")
+    if len(prefix) > MAX_LENGTHS["topic"]:
+        raise MemoriaError(f"A word-search-only topic can be {MAX_LENGTHS['topic']} characters "
+                           "at most.")
+    return prefix
+
+
+def _under_prefixes(topic, prefixes) -> bool:
+    topic = _topic_key(topic)
+    return any(topic == p or topic.startswith(p + "/") for p in prefixes)
+
+
+def topic_is_word_search_only(account: str, topic, prefixes=None) -> bool:
+    """True if this topic is on the account's word-search-only list (database work: call
+    it from a worker thread, or pass the account's prefixes)."""
+    if prefixes is None:
+        prefixes = db.word_search_topics(account)
+    return _under_prefixes(topic, prefixes)
+
+
+def _flag_word_search(mems: list[dict], account: str) -> None:
+    """Note on each memory whether it's word-search-only, for _public (one lookup)."""
+    prefixes = db.word_search_topics(account)
+    for mem in mems:
+        mem["word_search_only"] = _under_prefixes(mem.get("topic"), prefixes)
+
+
 def _check_confidence(confidence: str) -> str:
     confidence = (confidence or "").strip().lower()
     if confidence not in CONFIDENCE_LEVELS:
@@ -500,6 +549,10 @@ def _public(mem: dict) -> dict:
         # A stale memory is kept and still readable, just ranked below fresh ones.
         "valid_until": mem.get("valid_until"),
         "project": mem.get("project") or DEFAULT_PROJECT,
+        # True when the topic is on the account's word-search-only list: never sent to
+        # Cognee or Gemini, found by word search only.
+        "word_search_only": (mem["word_search_only"] if "word_search_only" in mem
+                             else topic_is_word_search_only(account_of(mem), mem.get("topic"))),
         "stale": is_stale(mem),
         # True while the background worker is still adding it to Cognee's search.
         "processing": bool(mem.get("needs_sync")),
@@ -580,9 +633,11 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
         "shared_with": shared_with,
     }
     _sign(mem, who)  # prove this agent wrote it
-    _mark_changed(mem)  # the background worker adds it to Cognee
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         _use_quota(account, new_memory=True)
+        mem["word_search_only"] = topic_is_word_search_only(account, mem["topic"])
+        if not mem["word_search_only"]:
+            _mark_changed(mem)  # the background worker adds it to Cognee
         # Never replace an existing memory (of any account). An ID that is already
         # taken just gets a new one; with 128 random bits that should never happen.
         for _ in range(SAVE_ATTEMPTS):
@@ -649,6 +704,7 @@ def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by,
                       outcome, waiting_at_start=(), project=None) -> list[dict]:
     found: list[dict] = []
     distances: dict[str, float] = {}  # each found memory's closest passage (lower is closer)
+    prefixes = db.word_search_topics(account)  # word-search-only topics (see above)
     if chunks:
         by_data_id = db.memories_by_data_id(account, [str(c.get("document_id")) for c in chunks])
         for chunk in chunks:
@@ -656,6 +712,8 @@ def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by,
             if mem is None:  # fall back to the memory ID written in the text
                 match = re.search(r"Memoria memory (mem-[0-9a-f]{8,32})", chunk.get("text", ""))
                 mem = db.get_memory(match.group(1)) if match else None
+            if mem and _under_prefixes(mem["topic"], prefixes):
+                continue  # word-search-only (Cognee may not have forgotten it yet): steps 2-3
             if mem and mem not in found and wanted(mem):
                 found.append(mem)
             if mem and wanted(mem):
@@ -673,6 +731,13 @@ def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by,
     seen = {mem["id"] for mem in waiting}
     waiting += [mem for mem in (db.get_memory(i) for i in waiting_at_start if i not in seen)
                 if mem]  # finished processing while the search ran
+    # Word-search-only memories are never in Cognee's search: find them by words too.
+    if prefixes:
+        seen = {mem["id"] for mem in waiting}
+        waiting += [mem for mem in db.visible_memories(account, agent_id, topic=topic,
+                                                       saved_by=saved_by, project=project,
+                                                       topic_prefixes=prefixes)
+                    if mem["id"] not in seen]
     for mem in waiting:
         if mem not in found and wanted(mem) \
                 and words & _words(f"{mem['topic']} {mem['note']} {mem['reason']}"):
@@ -687,6 +752,8 @@ def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by,
             if mem not in found and wanted(mem):
                 found.append(mem)
 
+    for mem in found:
+        mem["word_search_only"] = _under_prefixes(mem.get("topic"), prefixes)
     summaries = _summaries(found)
     if outcome:
         found = [m for m in found if _latest_result(summaries[m["id"]]) == outcome]
@@ -722,6 +789,7 @@ async def list_memories(agent_id: str, topic: str | None = None, saved_by: str |
                                                 saved_by=saved_by, limit=limit,
                                                 latest_outcome=outcome, project=project)
                  if can_see(m, agent_id, account)]
+        _flag_word_search(found, account)
         summaries = _summaries(found)
         return [_with_outcomes(m, summaries[m["id"]]) for m in _ranked(found, summaries)]
     return await asyncio.to_thread(in_database)
@@ -732,6 +800,63 @@ async def list_projects(agent_id: str, account: str = LOCAL) -> dict:
     "default" first, then the rest alphabetically."""
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     return {"projects": await asyncio.to_thread(db.projects_for, account, agent_id)}
+
+
+async def list_word_search_topics(agent_id: str, account: str = LOCAL) -> dict:
+    """The account's word-search-only topic prefixes (see above), alphabetically."""
+    agent_id = await asyncio.to_thread(check_agent, agent_id, account)
+    return {"topics": await asyncio.to_thread(db.word_search_topics, account)}
+
+
+async def set_word_search_topics(agent_id: str, action: str, topics, account: str = LOCAL) -> dict:
+    """Change the account's word-search-only list: "add" or "remove" these prefixes, or
+    "replace" the whole list with them. Every prefix is checked before anything changes.
+
+    Memories whose topic is now on the list are taken out of Cognee (so Gemini never sees
+    them again); memories that came off it are sent to Cognee again, as usual.
+    """
+    agent_id = await asyncio.to_thread(check_agent, agent_id, account)
+    action = (action or "").strip().lower() if isinstance(action, str) else ""
+    if action not in ("add", "remove", "replace"):
+        raise MemoriaError('action must be "add", "remove" or "replace".')
+    if isinstance(topics, str):
+        topics = [topics]
+    if not isinstance(topics, list):
+        raise MemoriaError('topics must be a list of topic prefixes, e.g. ["sigil"].')
+    given = list(dict.fromkeys(_check_word_search_prefix(t) for t in topics))
+    if action != "replace" and not given:
+        raise MemoriaError("Give at least one topic prefix.")
+    who = identity.principal(account, agent_id)
+
+    def in_database():  # (run in a worker thread, so other requests aren't held up)
+        before = db.word_search_topics(account)
+        if action == "add":
+            after = sorted(set(before) | set(given))
+        elif action == "remove":
+            after = sorted(set(before) - set(given))
+        else:
+            after = sorted(given)
+        if len(after) > WORD_SEARCH_MAX:
+            raise MemoriaError(f"An account can have {WORD_SEARCH_MAX} word-search-only topics "
+                               f"at most (this would make {len(after)}).")
+        db.set_word_search_topics(account, after, by=agent_id, now=_now())
+        changed = 0
+        for mem in db.account_memories(account):
+            now_only = _under_prefixes(mem["topic"], after)
+            if now_only and (mem.get("data_id") or mem.get("needs_sync")):
+                db.take_out_of_cognee(mem)  # Cognee forgets it; never sent again
+                changed += 1
+            elif not now_only and _under_prefixes(mem["topic"], before):
+                _mark_changed(mem)  # off the list: the worker sends it to Cognee again
+                db.put_memory(mem)
+                changed += 1
+        return before, after, changed
+    before, after, changed = await _locked(in_database)
+    _log(who, "word_search_topics", change=action, before=len(before), after=len(after),
+         memories_changed=changed)
+    if changed:
+        _kick()
+    return {"topics": after}
 
 
 # ---------- outcomes: did a memory actually help? ----------
@@ -988,7 +1113,14 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
         mem["updated_at"] = _now()
         mem["updated_by"] = agent_id
         _sign(mem, who)  # the new version is signed by the agent that changed it
-        _mark_changed(mem)  # the background worker updates it in Cognee
+        mem["word_search_only"] = topic_is_word_search_only(account, mem["topic"])
+        if mem["word_search_only"]:  # keep it out of Cognee (and take it out if it's there)
+            if mem.get("data_id"):
+                db.queue_forget(mem["data_id"], mem["dataset_id"], mem["id"])
+            mem.update(data_id=None, dataset_id=None, added_version=None, processed=None,
+                       needs_sync=False)
+        else:
+            _mark_changed(mem)  # the background worker updates it in Cognee
         db.put_memory(mem)
         return mem
     mem = await _locked(in_database)
@@ -1038,6 +1170,7 @@ async def share_memory(agent_id: str, memory_id: str, visibility: str,
         else:
             mem["share_expires_at"] = before[2]  # kept as it was
         db.put_memory(mem)
+        mem["word_search_only"] = topic_is_word_search_only(account, mem["topic"])
         return mem, before
     mem, before = await _locked(in_database)
     _log(identity.principal(account, agent_id), "share", memory_id=memory_id,
@@ -1176,9 +1309,20 @@ async def _work_once() -> bool:
         if db.forget_tried(item["data_id"], done=removed, give_up_after=FORGET_GIVE_UP):
             _log("memoria", "background_gave_up", memory_id=item["memory_id"])
 
-    # 2. Send new and changed memories to Cognee (a few at a time: see RUN_SIZE).
+    # 2. Word-search-only memories never go to Cognee. If one is still waiting, or Cognee
+    #    still has it (e.g. its topic went on the list some other way), take it out.
+    for mem in db.word_search_only_in_cognee():
+        async with _write_lock:
+            db.take_out_of_cognee(mem)  # (a removal queued here runs on the next pass)
+    word_only = db.all_word_search_topics()
+
+    # 3. Send new and changed memories to Cognee (a few at a time: see RUN_SIZE).
     added = []
     for mem in db.waiting_memories()[:RUN_SIZE]:
+        if _under_prefixes(mem["topic"], word_only.get(account_of(mem), ())):
+            async with _write_lock:  # (it went on the list meanwhile: never send it)
+                db.take_out_of_cognee(mem)
+            continue
         node_set = [f"account:{account_of(mem)}", f"agent:{mem['agent_id']}",
                     f"topic:{mem['topic']}"]
         try:
@@ -1211,7 +1355,7 @@ async def _work_once() -> bool:
             ok = False
             await _sync_failed(mem, _background_error(f"storing {mem['id']}", e))
 
-    # 3. Cognee reads the newly added memories and builds the graph: one run per account,
+    # 4. Cognee reads the newly added memories and builds the graph: one run per account,
     #    so one account's failure can't hold up another account's memories.
     by_dataset: dict[str, list[dict]] = {}
     for mem in added:
@@ -1498,6 +1642,7 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         restored, skipped, stopped = [], [], []
+        prefixes = db.word_search_topics(account)  # (word-search-only: never sent to Cognee)
         for number, original in enumerate(export["memories"]):
             original_id = str(original.get("id"))
             if original_id in leave_out:
@@ -1528,6 +1673,7 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
                 break
             mem = {field: original[field] for field in EXPORT_FIELDS if field in original}
             mem.update(visibility="private", shared_with=[])  # old shares don't carry over
+            word_only = _under_prefixes(mem.get("topic"), prefixes)
             if not known:
                 # Signed by an agent that isn't on this server: anyone could have made that
                 # key, so nothing in the file can be trusted to say who wrote it, what its ID
@@ -1548,7 +1694,8 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
                     mem["id"] = _new_memory_id()
                 for _ in range(SAVE_ATTEMPTS):
                     _sign(mem, who)
-                    _mark_changed(mem)
+                    if not word_only:
+                        _mark_changed(mem)
                     if db.add_memory(mem):
                         break
                     mem["id"] = _new_memory_id()
@@ -1559,8 +1706,9 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
                                     "why": "it couldn't be saved just now; try again"})
                     continue
             else:  # the very same memory, back where it was: its own signature still holds
-                _mark_changed(mem)
-                db.put_memory(mem)
+                if not word_only:
+                    _mark_changed(mem)
+                    db.put_memory(mem)
             restored.append({"memory_id": mem["id"], "restored_from": original_id,
                              **({} if known else {"origin": "unverified"})})
         return restored, skipped, stopped

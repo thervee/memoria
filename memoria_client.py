@@ -169,6 +169,12 @@ class Memoria:
     async def list_projects(self) -> dict:
         return await self._call("list_projects")
 
+    async def list_word_search_topics(self) -> dict:
+        return await self._call("list_word_search_topics")
+
+    async def set_word_search_topics(self, action, topics) -> dict:
+        return await self._call("set_word_search_topics", action=action, topics=topics)
+
     async def record_outcome(self, memory_id, result, note="") -> dict:
         return await self._call("record_outcome", memory_id=memory_id, result=result, note=note)
 

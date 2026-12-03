@@ -415,6 +415,50 @@ async def list_projects(ctx: Context) -> dict:
 
 
 @mcp.tool()
+async def list_word_search_topics(ctx: Context) -> dict:
+    """List your account's word-search-only topics.
+
+    Memories whose topic is on this list are never sent to Google Gemini (which builds
+    the knowledge graph) and aren't indexed for meaning search: they stay in Memoria's
+    database and find_memory finds them only when your question shares words with their
+    topic, note or reason. Each entry is a topic prefix: "sigil" covers "sigil" and
+    "sigil/receipts", but not "sigilvault" or "mysigil". The list belongs to your whole
+    account (every agent on it), not to one project. Free: it uses no billing actions.
+    """
+    agent_id, account = _agent(ctx)
+    if demo.is_read_only(account):  # the public demo keys may only use find_memory
+        raise ToolError("The demo key can only use find_memory.")
+    return await _noted(account, await _run(
+        memoria.list_word_search_topics(agent_id, account=account)))
+
+
+@mcp.tool()
+async def set_word_search_topics(action: str, topics: list[str], ctx: Context) -> dict:
+    """Change your account's word-search-only topics (see list_word_search_topics).
+
+    A topic prefix covers that topic and everything under it: "sigil" covers "sigil" and
+    "sigil/receipts", not "sigilvault". Matching ignores case, surrounding spaces and
+    trailing slashes. The list is for your whole account (every agent on it), up to 50
+    prefixes. Free: it uses no billing actions.
+
+    When you add a prefix, memories already saved under it are taken out of Gemini and
+    meaning search (Memoria asks Cognee to forget them) and are found by word search only
+    from then on. When you remove one, those memories are sent for meaning search again.
+
+    Args:
+        action: "add" (add these prefixes), "remove" (take them off) or "replace" (make the
+            list exactly these; an empty list clears it).
+        topics: The topic prefixes, e.g. ["sigil", "private-notes"].
+    Returns the list after the change.
+    """
+    agent_id, account = _agent(ctx)
+    if demo.is_read_only(account):  # the public demo keys may only use find_memory
+        raise ToolError("The demo key can only use find_memory.")
+    return await _noted(account, await _run(
+        memoria.set_word_search_topics(agent_id, action, topics, account=account)))
+
+
+@mcp.tool()
 async def record_outcome(memory_id: str, result: str, ctx: Context, note: str = "") -> dict:
     """Record whether a memory actually helped, so other agents can trust it (or not).
 

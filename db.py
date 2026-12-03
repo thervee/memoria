@@ -43,7 +43,7 @@ import paths
 
 HERE = Path(__file__).resolve().parent
 DB_FILE = paths.STORE / "memoria.db"
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 # Stop sending a memory to Cognee after this many failed tries (it stays "processing"
 # and is still found by its exact words). Saving a new version gives it fresh tries.
 SYNC_GIVE_UP = 5
@@ -99,6 +99,13 @@ CREATE TABLE IF NOT EXISTS forget_queue (
     dataset_id TEXT NOT NULL,
     memory_id  TEXT NOT NULL,
     attempts   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS word_search_topics (  -- topics kept out of Cognee (and Gemini)
+    account    TEXT NOT NULL,                    -- any account, "local" included
+    prefix     TEXT NOT NULL,                    -- lowercase, no trailing slashes
+    added_at   TEXT NOT NULL,
+    added_by   TEXT NOT NULL DEFAULT '',         -- the agent that added it
+    PRIMARY KEY (account, prefix)
 );
 CREATE TABLE IF NOT EXISTS accounts (
     id         TEXT PRIMARY KEY,
@@ -488,6 +495,81 @@ def project_filter(project: str) -> tuple[str, list]:
             [project, DEFAULT_PROJECT, label, len(label) + 1, label + "/"])
 
 
+# ---------- word-search-only topics (kept out of Cognee and Gemini) ----------
+
+def _topic_sql() -> str:
+    """A memory's topic as it's matched against prefixes: lowercase, no surrounding spaces
+    or trailing slashes."""
+    return "rtrim(lower(trim(topic)), '/')"
+
+
+def topic_prefix_filter(prefixes: list[str]) -> tuple[str, list]:
+    """SQL (and its parameters) for: the topic is one of these prefixes or under one of
+    them ("sigil" matches "sigil" and "sigil/receipts", not "sigilvault")."""
+    topic, parts, params = _topic_sql(), [], []
+    for prefix in prefixes:
+        parts.append(f"({topic} = ? OR substr({topic}, 1, ?) = ?)")
+        params += [prefix, len(prefix) + 1, prefix + "/"]
+    return "(" + " OR ".join(parts) + ")", params
+
+
+def word_search_topics(account: str) -> list[str]:
+    """An account's word-search-only topic prefixes, alphabetically."""
+    return [row[0] for row in query(
+        "SELECT prefix FROM word_search_topics WHERE account = ? ORDER BY prefix", (account,))]
+
+
+def all_word_search_topics() -> dict[str, list[str]]:
+    """Every account's word-search-only prefixes (for the background worker)."""
+    found: dict[str, list[str]] = {}
+    for row in query("SELECT account, prefix FROM word_search_topics ORDER BY account, prefix"):
+        found.setdefault(row[0], []).append(row[1])
+    return found
+
+
+def set_word_search_topics(account: str, prefixes: list[str], by: str, now: str) -> None:
+    """Make an account's list exactly these prefixes (already checked by the caller).
+    Prefixes that stay keep their added_at and added_by."""
+    with transaction() as conn:
+        keep = set(prefixes)
+        for (prefix,) in conn.execute("SELECT prefix FROM word_search_topics WHERE account = ?",
+                                      (account,)).fetchall():
+            if prefix not in keep:
+                conn.execute("DELETE FROM word_search_topics WHERE account = ? AND prefix = ?",
+                             (account, prefix))
+        for prefix in prefixes:
+            conn.execute("INSERT OR IGNORE INTO word_search_topics (account, prefix, added_at, "
+                         "added_by) VALUES (?, ?, ?, ?)", (account, prefix, now, by))
+
+
+def account_memories(account: str) -> list[dict]:
+    """Every memory of one account (for re-checking them when its prefix list changes)."""
+    return [_to_memory(row) for row in
+            query("SELECT * FROM memories WHERE account = ? ORDER BY created_at, id", (account,))]
+
+
+def word_search_only_in_cognee() -> list[dict]:
+    """Memories on their account's word-search-only list that Cognee still has, or that
+    are still waiting to be sent to it: the background worker's safety net."""
+    topic = _topic_sql()
+    return [_to_memory(row) for row in query(
+        "SELECT DISTINCT memories.* FROM memories JOIN word_search_topics w "
+        "ON w.account = memories.account "
+        f"WHERE (memories.data_id IS NOT NULL OR memories.needs_sync = 1) "
+        f"AND ({topic} = w.prefix OR substr({topic}, 1, length(w.prefix) + 1) = w.prefix || '/')")]
+
+
+def take_out_of_cognee(mem: dict) -> None:
+    """Keep a memory out of Cognee: queue its removal if Cognee has it, and clear the
+    fields that would send it there again (needs_sync, data_id, dataset_id)."""
+    with transaction() as conn:
+        if mem.get("data_id"):
+            conn.execute("INSERT OR IGNORE INTO forget_queue (data_id, dataset_id, memory_id) "
+                         "VALUES (?, ?, ?)", (mem["data_id"], mem["dataset_id"], mem["id"]))
+        conn.execute("UPDATE memories SET needs_sync = 0, data_id = NULL, dataset_id = NULL, "
+                     "added_version = NULL, processed = NULL WHERE id = ?", (mem["id"],))
+
+
 def projects_for(account: str, agent_id: str) -> list[str]:
     """The projects this agent can see (its own memories plus unexpired shares):
     "default" first, then the rest alphabetically. Only real project values."""
@@ -502,7 +584,8 @@ def visible_memories(account: str, agent_id: str, *, waiting: bool = False,
                      topic: str | None = None, saved_by: str | None = None,
                      limit: int | None = None, topic_under: str | None = None,
                      latest_outcome: str | None = None,
-                     project: str | None = None) -> list[dict]:
+                     project: str | None = None,
+                     topic_prefixes: list[str] | None = None) -> list[dict]:
     """Memories this agent may read (its own, plus ones shared with it whose sharing
     hasn't expired), newest first.
 
@@ -515,6 +598,10 @@ def visible_memories(account: str, agent_id: str, *, waiting: bool = False,
     if project:
         in_project, more = project_filter(project)
         sql.append(f"AND {in_project}")
+        params += more
+    if topic_prefixes:  # (only memories whose topic is under one of these prefixes)
+        under, more = topic_prefix_filter(topic_prefixes)
+        sql.append(f"AND {under}")
         params += more
     if waiting:
         sql.append("AND needs_sync = 1")

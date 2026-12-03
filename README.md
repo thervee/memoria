@@ -45,6 +45,8 @@ It opens straight away, with no password, and runs whenever Memoria runs.
 | `export_memories` | Downloads every memory you wrote (optionally one topic) as signed JSON parts |
 | `restore_memories` | Loads an export file back into your account, after checking every signature |
 | `list_projects` | Lists the projects you have memories in (`default` first, then the rest alphabetically). Free |
+| `list_word_search_topics` | Lists your account's word-search-only topic prefixes. Free |
+| `set_word_search_topics` | Adds, removes or replaces your account's word-search-only topic prefixes (up to 50). Free |
 
 Every memory is labelled with: the agent ID that wrote it, when it was saved or updated, its topic and its confidence.
 
@@ -63,8 +65,9 @@ until `MEMORIA_BILLING=on`; with it off, nothing changes and the payment tools a
 - **Price:** 1 credit = 10,000 $MEMORIA = 2 actions. Balances are kept in actions.
 - **What costs 1 action:** `save_memory`, `update_memory`, `find_memory`, `list_memories`, `get_outcomes`
   and `export_memories`; `restore_memories` costs 1 action per memory restored.
-  **Free:** `record_outcome`, `share_memory`, `delete_memory`, `list_projects`, `get_balance`,
-  `wallet_challenge`, `link_wallet` and `claim_payment`. A failed action is given back. With 4 actions or fewer left,
+  **Free:** `record_outcome`, `share_memory`, `delete_memory`, `list_projects`,
+  `list_word_search_topics`, `set_word_search_topics`, `get_balance`, `wallet_challenge`,
+  `link_wallet` and `claim_payment`. A failed action is given back. With 4 actions or fewer left,
   every tool's result carries a short "balance low" note with the pay page link.
 - **Starter credits:** every account gets 10 credits (20 actions) once, including accounts made
   before billing was turned on. This laptop's "local" account and the public demo are never charged.
@@ -108,6 +111,12 @@ a background worker, one job at a time. Memories that arrive together are proces
 - If processing fails (for example Gemini is busy), the worker waits and tries again, waiting longer
   each time (up to 10 minutes). Failures are written to `memory_store\activity.log` as `background_error`.
 - If Memoria stops halfway, nothing is lost: the worker finishes the work the next time Memoria starts.
+- **Word-search-only topics:** memories whose topic is on the account's word-search-only list
+  (`set_word_search_topics`) are never sent to Cognee, so Gemini never sees them, and they aren't
+  indexed for meaning search. They stay in Memoria's database and `find_memory` finds them only by
+  the words in the question. A prefix covers that topic and everything under it: `sigil` covers
+  `sigil` and `sigil/receipts`, not `sigilvault`. Adding a prefix takes memories already under it
+  out of Cognee; removing it sends them back.
 
 ## Agent IDs and keys
 Every agent has an ID (lowercase letters, numbers and dashes, e.g. `researcher`) and its own pair of

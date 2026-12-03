@@ -4,6 +4,8 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+- Word-search-only topics: list topic prefixes (per account, free tools) whose memories are never sent to Gemini or meaning search, and are found by word search only. Adding a prefix takes memories already under it out of Gemini.
+
 ## v0.3.0 (2026-12-02)
 
 - Listed on the official MCP Registry as Memoria Agent.

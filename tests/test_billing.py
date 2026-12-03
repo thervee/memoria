@@ -435,7 +435,8 @@ def test_billing_off_changes_nothing(store, devs, memoria_url):
     names = {t.name for t in asyncio.run(server.mcp.list_tools())}
     assert names == {"save_memory", "find_memory", "list_memories", "update_memory",
                      "share_memory", "delete_memory", "record_outcome", "get_outcomes",
-                     "export_memories", "restore_memories", "list_projects"}
+                     "export_memories", "restore_memories", "list_projects",
+                     "list_word_search_topics", "set_word_search_topics"}
 
     async def work(mem):
         await mem.save("Free.", reason="r", topic="t")
@@ -805,7 +806,8 @@ def test_free_payment_tools_use_no_actions(on, billing_url):
                                        "restore_memories"],
                      "free": ["record_outcome", "share_memory", "delete_memory", "get_balance",
                               "wallet_challenge", "link_wallet", "claim_payment",
-                              "list_projects"]}
+                              "list_projects", "list_word_search_topics",
+                              "set_word_search_topics"]}
 
 
 def test_a_low_balance_adds_a_note_to_every_result(on, memoria_url):

@@ -58,11 +58,12 @@ def test_claimed_identity_without_pass_is_still_refused(keys):
     assert seen is None and status(sent) == 401
 
 
-def test_all_eleven_tools_are_offered():
+def test_all_memory_tools_are_offered():
     names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
     assert names == {"save_memory", "find_memory", "list_memories", "update_memory",
                      "share_memory", "delete_memory", "record_outcome", "get_outcomes",
-                     "export_memories", "restore_memories", "list_projects"}
+                     "export_memories", "restore_memories", "list_projects",
+                     "list_word_search_topics", "set_word_search_topics"}
 
 
 EXPECTED_AUTO_USE = (

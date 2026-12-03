@@ -80,7 +80,9 @@ def test_bridge_passes_tools_and_calls_through(memoria_url):
                                                  "update_memory", "share_memory",
                                                  "delete_memory", "record_outcome",
                                                  "get_outcomes", "export_memories",
-                                                 "restore_memories", "list_projects"}
+                                                 "restore_memories", "list_projects",
+                                                 "list_word_search_topics",
+                                                 "set_word_search_topics"}
         result = await call_tool(None, types.CallToolRequestParams(
             name="save_memory",
             arguments={"note": "Owls hunt at night.", "reason": "test", "topic": "test/birds"}))

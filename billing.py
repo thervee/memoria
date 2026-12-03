@@ -91,7 +91,8 @@ CHARGED_ACTIONS = ("save_memory", "update_memory", "find_memory", "list_memories
                    "get_outcomes", "export_memories",
                    "restore_memories")  # restore: 1 action per memory restored
 FREE_ACTIONS = ("record_outcome", "share_memory", "delete_memory", "get_balance",
-                "wallet_challenge", "link_wallet", "claim_payment", "list_projects")
+                "wallet_challenge", "link_wallet", "claim_payment", "list_projects",
+                "list_word_search_topics", "set_word_search_topics")
 LOW_BALANCE = 4  # at or below this many actions, results carry a "balance low" note
 
 

@@ -62,7 +62,7 @@ def test_memories_saved_before_projects_existed_still_verify(store):
     upgraded = db.get_memory(mid)  # (opening it adds the column back)
     assert upgraded["project"] == "default"
     assert m._public(upgraded)["verification"] == "verified"
-    assert db.query("PRAGMA user_version")[0][0] == db.SCHEMA_VERSION == 12
+    assert db.query("PRAGMA user_version")[0][0] == db.SCHEMA_VERSION == 13
 
 
 def test_a_named_project_is_signed_and_changing_it_breaks_the_signature(store):
