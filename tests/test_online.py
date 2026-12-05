@@ -198,10 +198,15 @@ def copied_files() -> set[str]:
     return sources
 
 
+VIEWER_PAGE = {"viewer/index.html", "viewer/app.css", "viewer/app.js"}  # the /viewer page
+
+
 def test_image_copies_only_named_code_files():
     files = copied_files()
-    assert "." not in files and "*" not in files and not any("/" in f for f in files)
-    assert all(f.endswith(".py") or f == "requirements.txt" for f in files)
+    assert "." not in files and "*" not in files
+    assert not any("/" in f for f in files - VIEWER_PAGE)  # (only the viewer's own files)
+    assert all(f.endswith(".py") or f == "requirements.txt" or f in VIEWER_PAGE for f in files)
+    assert VIEWER_PAGE <= files  # the viewer page ships with the server
     assert all((HERE / f).exists() for f in files)
     assert not re.search(r"^ADD ", dockerfile(), re.M)
 
@@ -236,7 +241,7 @@ def test_dockerignore_shuts_out_secrets_and_data():
              if line.strip() and not line.startswith("#")]
     assert rules[0] == "*"  # everything is left out unless let in
     let_in = [r for r in rules if r.startswith("!")]
-    assert set(let_in) == {"!requirements.txt", "!*.py"}
+    assert set(let_in) == {"!requirements.txt", "!*.py"} | {"!" + f for f in VIEWER_PAGE}
     last_let_in = max(rules.index(r) for r in let_in)
     for private in (".env", ".env.*", "keys", "memory_store", "backups", "data"):
         assert private in rules and rules.index(private) > last_let_in

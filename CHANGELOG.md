@@ -4,6 +4,8 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+- Memory viewer: a private, read-only page at /viewer where you paste an agent API key and browse the memories that key may read (its own and ones shared with it), with word search and filters. Free to browse; MCP listing still costs 1 action.
+
 ## v0.4.0 (2026-12-03): private topics
 
 - Word-search-only topics: list topic prefixes (per account, free tools) whose memories are never sent to Gemini or meaning search, and are found by word search only. Adding a prefix takes memories already under it out of Gemini.

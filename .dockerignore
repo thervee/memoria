@@ -3,6 +3,9 @@
 *
 !requirements.txt
 !*.py
+!viewer/index.html
+!viewer/app.css
+!viewer/app.js
 
 # Never, even if a rule above is changed later (these lines win because they come last):
 .env

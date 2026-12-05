@@ -31,6 +31,32 @@ It opens straight away, with no password, and runs whenever Memoria runs.
   "are you sure?" step). Both are done *as the agent that wrote the memory*, using its own key, the
   same rule agents follow, and the activity log marks them `"via": "dashboard"`.
 
+## Memory viewer
+A private, read-only page for browsing what **one** agent API key may read, online as well as on
+this laptop (unlike the dashboard, which is laptop-only and shows everyone's memories).
+- **Open** `/viewer` on the server (e.g. `http://127.0.0.1:8765/viewer` here) and paste your
+  agent API key (`mem_...`). To try it, paste the public demo key from the Docs page.
+- **What you see:** that agent's own memories, plus ones shared with it in the same account,
+  newest first. Never another account's, and never another agent's private ones. Each shows its
+  note, reason, topic, project, confidence, source (a link when it's a web address), when it was
+  saved or updated, its end date (and "stale" once passed), its signature check, a "Private
+  topic" mark for word-search-only topics, and its outcomes summary.
+- **Search and filter** by words in the note, reason or topic (plain word search, so nothing is
+  sent to Gemini), by project, by topic (that topic and everything under it) and by latest
+  outcome. 20 memories a page, with "Newer" and "Older" to move between pages.
+- **Read-only:** nothing on the page can save, change, share or delete a memory.
+- **Free:** browsing here uses no actions. (Listing or searching through MCP, `list_memories` and
+  `find_memory`, still costs 1 action each.) To stop flooding, each address can make 30 viewer
+  requests a minute (`MEMORIA_VIEWER_PER_IP`), wrong keys count toward the usual lockout, and the
+  account's own request limits apply.
+- **Your key stays in your browser:** it's sent only in the `Authorization` header of each
+  request, kept for the tab only if you tick the box (sessionStorage, never a cookie or the
+  address), and **Clear key** forgets it. It's never logged.
+- **On the website:** the public site (www.memoriaagent.site) is a separate project.
+  `https://www.memoriaagent.site/viewer` will work once that site forwards `/viewer` and
+  `/api/viewer` to this server, the same way it already forwards `/mcp`. Until then, open
+  `/viewer` on the server's own address.
+
 ## The tools
 | Tool | What it does |
 |---|---|

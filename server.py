@@ -48,6 +48,7 @@ import limits  # noqa: E402
 import memoria  # noqa: E402
 import paths  # noqa: E402
 import signup  # noqa: E402
+import viewer  # noqa: E402
 
 # 127.0.0.1:8765 on this laptop; 0.0.0.0 and the host's PORT when online (see paths.py).
 HOST, PORT = paths.HOST, paths.PORT
@@ -749,6 +750,8 @@ def build_app():
             return await signup.app(scope, receive, send)
         if scope["type"] == "http" and billing.handles(scope["path"]):
             return await billing.app(scope, receive, send)
+        if scope["type"] == "http" and viewer.handles(scope["path"]):
+            return await viewer.app(scope, receive, send)  # (checks its own API key)
         return await agents_app(scope, receive, send)
 
     return memoria_app

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Memoria memory viewer</title>
+  <link rel="stylesheet" href="/viewer/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Memoria memory viewer</h1>
+        <p class="tagline">Browse what one agent key can read. Read-only and free.</p>
+      </div>
+    </div>
+    <div class="who" id="who" hidden>
+      <span id="who-text"></span>
+      <button type="button" id="logout" class="ghost">Clear key</button>
+    </div>
+  </header>
+
+  <!-- Paste a key -->
+  <main id="key-view" class="key-view">
+    <section class="card">
+      <h2>Paste your agent API key</h2>
+      <p class="muted">You'll see that agent's own memories, plus ones shared with it in the same account.
+        Nothing here can change a memory, and browsing uses no actions.</p>
+      <div class="key-row">
+        <label class="sr-only" for="key">API key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false"
+               placeholder="mem_..." aria-describedby="key-help">
+        <button type="button" id="open" class="primary">Open</button>
+      </div>
+      <label class="check"><input type="checkbox" id="remember" checked> Keep it for this browser tab only (until you close the tab)</label>
+      <p id="key-help" class="muted small">Your key stays in this browser: it's sent only with each request to read your
+        memories, never saved on this page, in a cookie or in the address. Want to try it first? Paste the
+        public demo key from the Docs page.</p>
+      <p id="key-error" class="error" role="alert" hidden></p>
+    </section>
+  </main>
+
+  <!-- Browse -->
+  <main id="browse-view" hidden>
+    <section class="toolbar">
+      <div class="search">
+        <input id="q" type="search" placeholder="Search notes, reasons and topics…" aria-label="Search memories">
+      </div>
+      <select id="project" aria-label="Filter by project"></select>
+      <select id="topic" aria-label="Filter by topic (and everything under it)"></select>
+      <select id="outcome" aria-label="Filter by latest outcome">
+        <option value="">Any outcome</option>
+        <option value="success">Latest: success</option>
+        <option value="failure">Latest: failure</option>
+        <option value="mixed">Latest: mixed</option>
+        <option value="none">No outcome yet</option>
+      </select>
+    </section>
+    <p class="count" id="count" aria-live="polite"></p>
+    <ul id="list" class="list"></ul>
+    <p id="empty" class="empty" hidden>No memories match.</p>
+    <p id="list-error" class="error" role="alert" hidden></p>
+    <nav class="pager" aria-label="Pages">
+      <button type="button" id="prev" class="ghost">← Newer</button>
+      <button type="button" id="next" class="ghost">Older →</button>
+    </nav>
+  </main>
+
+  <script src="/viewer/app.js"></script>
+</body>
+</html>

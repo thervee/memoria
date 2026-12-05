@@ -81,6 +81,7 @@ signups_total = Window(_setting("MEMORIA_SIGNUPS_PER_DAY", 50), 86400)   # per d
 key_requests_per_ip = Window(_setting("MEMORIA_KEY_REQUESTS_PER_IP", 5), 86400)  # per day
 key_emails_per_account = Window(_setting("MEMORIA_KEY_EMAILS_PER_ACCOUNT", 5), 86400)  # per day
 billing_per_ip = Window(_setting("MEMORIA_BILLING_PER_IP", 30), 60)  # pay page requests per minute
+viewer_per_ip = Window(_setting("MEMORIA_VIEWER_PER_IP", 30), 60)  # memory viewer API, per minute
 MAX_REQUEST_BYTES = _setting("MEMORIA_MAX_REQUEST_BYTES", 64_000)
 
 
@@ -147,5 +148,5 @@ def is_this_computer(ip: str) -> bool:
 
 def reset_all() -> None:
     for window in (per_ip, failed_logins, per_agent, per_account, signups_per_ip, signups_total,
-                   key_requests_per_ip, key_emails_per_account, billing_per_ip):
+                   key_requests_per_ip, key_emails_per_account, billing_per_ip, viewer_per_ip):
         window.reset()
