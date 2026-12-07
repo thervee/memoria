@@ -196,7 +196,9 @@ CREATE TABLE IF NOT EXISTS x402_payments (           -- USDC payments over x402 
     account     TEXT,                              -- (set once settled)
     agent       TEXT,
     wallet      TEXT NOT NULL,                     -- the paying wallet, lowercase 0x...
-    network     TEXT NOT NULL,                     -- e.g. base-sepolia
+    network     TEXT NOT NULL,                     -- e.g. base-sepolia or robinhood
+    token       TEXT,                              -- e.g. USDC or USDG
+    token_address TEXT,                            -- the token's contract, lowercase 0x...
     amount      TEXT NOT NULL,                     -- USDC units (6 decimals), as text
     credits     INTEGER NOT NULL,
     actions     INTEGER,
@@ -287,6 +289,11 @@ def connection() -> sqlite3.Connection:
             if "project" not in memory_columns:
                 conn.execute("ALTER TABLE memories ADD COLUMN project TEXT NOT NULL "
                              "DEFAULT 'default'")
+            # x402 payments record their token too; older ones (all USDC on Base) have none.
+            x402_columns = {row[1] for row in conn.execute("PRAGMA table_info(x402_payments)")}
+            for column in ("token", "token_address"):
+                if column not in x402_columns:
+                    conn.execute(f"ALTER TABLE x402_payments ADD COLUMN {column} TEXT")
             # (made here, not in SCHEMA: an older database only has the column from now on)
             conn.execute("CREATE INDEX IF NOT EXISTS memories_by_project "
                          "ON memories(account, project)")

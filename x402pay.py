@@ -1,11 +1,13 @@
-"""Buying Memoria actions with USDC over x402. OFF unless MEMORIA_X402=on.
+"""Buying Memoria actions with stablecoins over x402. OFF unless MEMORIA_X402=on.
 
-Any agent with a USDC wallet can buy credits without signing up:
+Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can buy credits
+without signing up:
 
   POST /x402/credits?credits=N   (N from 1 to 1000)
-      With no payment it answers 402 Payment Required with the x402 price (the
+      With no payment it answers 402 Payment Required with the x402 price, with one option
+      per network in MEMORIA_X402_NETWORKS that the facilitator handles (the
       PAYMENT-REQUIRED header, and the same as JSON in the body). The agent's x402 client
-      signs a USDC payment for that price and sends the request again with it (the
+      picks one, signs a payment for that price and sends the request again with it (the
       PAYMENT-SIGNATURE header). Memoria has the facilitator verify the payment, then
       settle it on chain, and only then adds N credits (N x MEMORIA_ACTIONS_PER_CREDIT
       actions, like $MEMORIA credits).
@@ -13,14 +15,15 @@ Any agent with a USDC wallet can buy credits without signing up:
         key's account.
       - Without one, they go to the account tied to the paying wallet. A wallet that has
         none gets a new account with one agent ("main"), and its API key is returned ONCE
-        in that answer. The same wallet buying again tops up that same account (no new key).
-  GET /x402/config               whether x402 is on, the network, the price and the pay-to
-                                 address
+        in that answer. The same wallet buying again, on any of the networks, tops up that
+        same account (no new key).
+  GET /x402/config               whether x402 is on, the networks and tokens, the price and
+                                 the pay-to address
 
 Each payment counts only once, even if the same one arrives twice at the same moment: it is
 written down (the x402_payments table refuses a second copy) before it is settled. A payment
-the facilitator refuses or can't settle adds nothing. Every settled payment (wallet, amount,
-credits, settle transaction) is in the account's payments history, and in
+the facilitator refuses or can't settle adds nothing. Every settled payment (wallet, network,
+token, amount, credits, settle transaction) is in the account's payments history, and in
 /purchases/<account> when the account made that public, like $MEMORIA payments.
 
 The server only checks payments through the facilitator. It never holds, asks for or stores
@@ -28,9 +31,14 @@ a private key or seed phrase: the agent's own x402 client signs the payment.
 
 Settings (environment variables):
   MEMORIA_X402                   "off" (default) or "on"
-  MEMORIA_X402_NETWORK           base-sepolia (default, the test network) or base
-  MEMORIA_X402_PAY_TO            the wallet that receives the USDC. If x402 is on but this
-                                 isn't a valid address, x402 stays off (with a warning)
+  MEMORIA_X402_NETWORKS          the networks to take payments on, separated by commas:
+                                 base-sepolia (USDC, the test network; the default), base
+                                 (USDC) and robinhood (USDG on Robinhood Chain, eip155:4663).
+                                 A network the facilitator doesn't handle is left out, with a
+                                 warning in the log; the others keep working
+  MEMORIA_X402_PAY_TO            the wallet that receives the payments, on every network. If
+                                 x402 is on but this isn't a valid address, x402 stays off
+                                 (with a warning)
   MEMORIA_X402_USD_PER_CREDIT    0.01
   MEMORIA_X402_FACILITATOR_URL   the facilitator (default: the public x402.org one, which
                                  handles the test network)
@@ -39,18 +47,19 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
-from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qs
 
-from x402 import PaymentPayload, PaymentRequired, ResourceConfig, ResourceInfo, x402ResourceServer
+from x402 import PaymentPayload, ResourceConfig, ResourceInfo, x402ResourceServer
 from x402.http import FacilitatorConfig, HTTPFacilitatorClient
 from x402.http.constants import DEFAULT_FACILITATOR_URL
 from x402.http.utils import (decode_payment_signature_header, encode_payment_required_header,
                              encode_payment_response_header)
+from x402.mechanisms.evm.default_assets import find_default_asset, get_default_asset
 from x402.mechanisms.evm.exact import ExactEvmServerScheme
 
 import accounts
@@ -59,13 +68,16 @@ import db
 import limits
 import signup
 
-NETWORKS = {  # (name: its CAIP-2 ID, block explorer)
+# name: (CAIP-2 ID, block explorer). Each pays in the network's default stablecoin, as the
+# x402 package lists it: USDC on Base, USDG ("Global Dollar") on Robinhood Chain.
+NETWORKS = {
     "base-sepolia": ("eip155:84532", "https://sepolia.basescan.org"),
     "base": ("eip155:8453", "https://basescan.org"),
+    "robinhood": ("eip155:4663", billing.EXPLORER_URL),
 }
-DEFAULT_NETWORK = "base-sepolia"
+NAMES = {caip: name for name, (caip, _) in NETWORKS.items()}
+DEFAULT_NETWORKS = ["base-sepolia"]
 DEFAULT_USD_PER_CREDIT = Decimal("0.01")
-USDC_DECIMALS = 6
 MIN_CREDITS, MAX_CREDITS = 1, 1000
 NEW_ACCOUNT_AGENT = accounts.SIGNUP_AGENT  # "main"
 PATHS = ("/x402/credits", "/x402/config")
@@ -86,11 +98,27 @@ def _warn(message: str) -> None:
         print(f"Memoria x402: {message}", file=sys.stderr, flush=True)
 
 
+def _networks() -> list[str]:
+    """MEMORIA_X402_NETWORKS: known names (or their eip155: IDs), in order, no repeats."""
+    names = []
+    for item in re.split(r"[\s,]+", os.environ.get("MEMORIA_X402_NETWORKS", "").strip().lower()):
+        if not item:
+            continue
+        name = NAMES.get(item, item)
+        if name not in NETWORKS:
+            _warn(f"MEMORIA_X402_NETWORKS: '{item}' isn't a network Memoria takes payments on "
+                  f"({', '.join(NETWORKS)}), so it's left out.")
+        elif name not in names:
+            names.append(name)
+    return names or list(DEFAULT_NETWORKS)
+
+
+def token_of(network_id: str) -> dict:
+    """The network's stablecoin: {"asset", "symbol", "decimals", ...} (from the x402 package)."""
+    return get_default_asset(network_id)
+
+
 def settings() -> dict:
-    network = os.environ.get("MEMORIA_X402_NETWORK", "").strip().lower() or DEFAULT_NETWORK
-    if network not in NETWORKS:
-        _warn(f"MEMORIA_X402_NETWORK must be {' or '.join(NETWORKS)}; using {DEFAULT_NETWORK}.")
-        network = DEFAULT_NETWORK
     text = os.environ.get("MEMORIA_X402_USD_PER_CREDIT", "").strip()
     try:
         price = Decimal(text) if text else DEFAULT_USD_PER_CREDIT
@@ -100,9 +128,7 @@ def settings() -> dict:
         _warn(f"MEMORIA_X402_USD_PER_CREDIT isn't a price above 0; using {DEFAULT_USD_PER_CREDIT}.")
         price = DEFAULT_USD_PER_CREDIT
     return {
-        "network": network,
-        "network_id": NETWORKS[network][0],
-        "explorer": NETWORKS[network][1],
+        "networks": _networks(),
         "pay_to": os.environ.get("MEMORIA_X402_PAY_TO", "").strip().lower(),
         "usd_per_credit": price,
         "facilitator_url": (os.environ.get("MEMORIA_X402_FACILITATOR_URL", "").strip()
@@ -124,11 +150,15 @@ def enabled() -> bool:
 def config() -> dict:
     s = settings()
     on = enabled()
+    networks = []
+    for name in s["networks"]:
+        network_id = NETWORKS[name][0]
+        token = token_of(network_id)
+        networks.append({"network": name, "network_id": network_id, "token": token["symbol"],
+                         "token_address": token["asset"]})
     return {
         "x402": on,
-        "network": s["network"],
-        "network_id": s["network_id"],
-        "asset": "USDC",
+        "networks": networks,
         "usd_per_credit": format(s["usd_per_credit"].normalize(), "f"),
         "actions_per_credit": billing.settings()["actions_per_credit"],
         "pay_to": s["pay_to"] if on else None,
@@ -150,27 +180,41 @@ _servers_lock = threading.Lock()
 def _resource_server(s: dict) -> x402ResourceServer:
     """The x402 resource server for these settings, set up once (it asks the facilitator
     which networks it handles, so this runs in a worker thread)."""
-    key = (s["facilitator_url"], s["network_id"])
+    key = (s["facilitator_url"], tuple(s["networks"]))
     with _servers_lock:
         if key not in _servers:
             server = x402ResourceServer(_facilitator(s["facilitator_url"]))
-            server.register(s["network_id"], ExactEvmServerScheme())
+            for name in s["networks"]:
+                server.register(NETWORKS[name][0], ExactEvmServerScheme())
             server.initialize()
             _servers[key] = server
         return _servers[key]
 
 
-def _requirements(server, s: dict, credits: int):
-    price = s["usd_per_credit"] * credits
-    return server.build_payment_requirements(ResourceConfig(
-        scheme="exact", pay_to=s["pay_to"], price=f"${format(price.normalize(), 'f')}",
-        network=s["network_id"], max_timeout_seconds=300))
+def _requirements(server, s: dict, credits: int) -> list:
+    """One payment option per network, all for the same price and to the same address.
+    A network the facilitator doesn't handle is left out (with a warning in the log)."""
+    price = f"${format((s['usd_per_credit'] * credits).normalize(), 'f')}"
+    options = []
+    for name in s["networks"]:
+        network_id = NETWORKS[name][0]
+        try:
+            options += server.build_payment_requirements(ResourceConfig(
+                scheme="exact", pay_to=s["pay_to"], price=price, network=network_id,
+                max_timeout_seconds=300))
+        except Exception as e:
+            _warn(f"the facilitator doesn't take payments on {name} ({network_id}): "
+                  f"{type(e).__name__}. It's left out; the other networks keep working.")
+    if not options:
+        raise X402Error("the facilitator takes none of the networks in MEMORIA_X402_NETWORKS")
+    return options
 
 
-def _usdc(amount) -> str:
-    """Atomic USDC units as dollars, e.g. 50000 -> 0.05."""
-    value = Decimal(int(amount)) / (Decimal(10) ** USDC_DECIMALS)
-    return format(value.normalize(), "f") if value else "0"
+def _token_amount(amount, network_id: str, asset: str) -> tuple[str, str]:
+    """(symbol, amount as a plain number) for atomic units, e.g. 50000 -> ("USDC", "0.05")."""
+    token = find_default_asset(asset, network_id) or token_of(network_id)
+    value = Decimal(int(amount)) / (Decimal(10) ** token["decimals"])
+    return token["symbol"], format(value.normalize(), "f") if value else "0"
 
 
 def _payment_key(payload: PaymentPayload) -> str:
@@ -181,12 +225,15 @@ def _payment_key(payload: PaymentPayload) -> str:
 
 # ---------- recording payments (database work: run in a worker thread) ----------
 
-def _reserve(payment_key: str, wallet: str, network: str, amount: str, credits: int) -> None:
+def _reserve(payment_key: str, wallet: str, network: str, token: str, token_address: str,
+             amount: str, credits: int) -> None:
     """Write the payment down before settling it. Raises X402Error if it was seen before."""
     try:
-        db.execute("INSERT INTO x402_payments (payment_key, status, wallet, network, amount, "
-                   "credits, created_at) VALUES (?, 'pending', ?, ?, ?, ?, ?)",
-                   (payment_key, wallet, network, amount, credits, billing._now()))
+        db.execute("INSERT INTO x402_payments (payment_key, status, wallet, network, token, "
+                   "token_address, amount, credits, created_at) "
+                   "VALUES (?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
+                   (payment_key, wallet, network, token, token_address.lower(), amount, credits,
+                    billing._now()))
     except sqlite3.IntegrityError:
         raise X402Error("This payment was already used.") from None
 
@@ -256,15 +303,21 @@ def payments_of(account: str) -> list[dict]:
     out = []
     for r in rows:
         explorer = NETWORKS.get(r["network"], (None, None))[1]
+        network_id = NETWORKS.get(r["network"], (None,))[0]
+        token = r["token"] or token_of(network_id)["symbol"]
+        decimals = (find_default_asset(r["token_address"] or "", network_id)
+                    or token_of(network_id))["decimals"]
+        amount = Decimal(int(r["amount"])) / (Decimal(10) ** decimals)
         out.append({
             "date": r["settled_at"][:10],
             "claimed_at": r["settled_at"],
             "tx_hash": r["tx_hash"],
             "explorer": f"{explorer}/tx/{r['tx_hash']}" if explorer else None,
-            "paid_with": "USDC (x402)",
+            "paid_with": f"{token} (x402)",
             "network": r["network"],
+            "token": token,
             "wallet": r["wallet"],
-            "usdc": _usdc(r["amount"]),
+            "amount": format(amount.normalize(), "f") if amount else "0",
             "credits": r["credits"],
             "actions": r["actions"],
         })
@@ -317,10 +370,13 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
     wallet = (verified.verify.payer or "").lower()
     if not billing.ADDRESS.match(wallet):
         return await payment_required("The payment doesn't say which wallet paid.")
+    network = NAMES[matched.network]
+    token, price = _token_amount(matched.amount, matched.network, matched.asset)
 
     key = _payment_key(payload)
     try:
-        await asyncio.to_thread(_reserve, key, wallet, s["network"], matched.amount, credits)
+        await asyncio.to_thread(_reserve, key, wallet, network, token, matched.asset,
+                                matched.amount, credits)
     except X402Error as e:
         return 409, signup._error(str(e) + " Nothing was added."), []
     try:
@@ -329,7 +385,7 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
         await asyncio.to_thread(_mark_unsettled, key)
         _warn(f"settling a payment failed: {type(e).__name__}")
         return 502, signup._error("The payment couldn't be settled just now, so nothing was "
-                                  "added. If USDC left your wallet, contact Memoria with "
+                                  "added. If the payment left your wallet, contact Memoria with "
                                   f"payment reference {key[:16]}."), []
     if not settled.success or not settled.transaction:
         await asyncio.to_thread(_release, key)
@@ -338,23 +394,25 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
                                       + ".")
     tx = settled.transaction.lower()
     amount = str(settled.amount or matched.amount)
+    _, paid = _token_amount(amount, matched.network, matched.asset)
     new_key = None
     if account is None:
         account, agent, new_key = await asyncio.to_thread(_account_for_wallet, wallet)
     actions, starter = await asyncio.to_thread(
         _add_credits, key, account, agent, wallet, amount, credits, tx)
     billing._log_starter(account, agent, starter)
-    billing._log(account, agent, "x402_payment", wallet=wallet, usdc=_usdc(amount),
-                 credits=credits, actions=actions, tx_hash=tx, network=s["network"])
+    billing._log(account, agent, "x402_payment", wallet=wallet, network=network, token=token,
+                 amount=paid, credits=credits, actions=actions, tx_hash=tx)
     answer = {
         "account": account,
         "credits": credits,
         "actions_added": actions,
-        "usdc": _usdc(amount),
+        "token": token,
+        "amount": paid,
         "wallet": wallet,
-        "network": s["network"],
+        "network": network,
         "transaction": tx,
-        "explorer": f"{s['explorer']}/tx/{tx}",
+        "explorer": f"{NETWORKS[network][1]}/tx/{tx}",
         "balance": await billing.in_thread(billing.balance, account, agent),
     }
     if new_key:

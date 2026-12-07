@@ -87,7 +87,8 @@ def show_balance(account: str) -> None:
     if not payments:
         print("    payments: none")
     for pay in payments:
-        paid = f"{pay['usdc']} USDC (x402)" if "usdc" in pay else f"{pay['tokens']} $MEMORIA"
+        paid = (f"{pay['amount']} {pay['token']} on {pay['network']} (x402)" if "paid_with" in pay
+                else f"{pay['tokens']} $MEMORIA")
         print(f"    {pay['date']}  {paid} = {pay['credits']} credits "
               f"({pay['actions']} actions)  {pay['explorer']}")
 

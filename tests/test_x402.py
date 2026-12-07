@@ -1,4 +1,5 @@
-"""Buying credits with USDC over x402 (x402pay.py), against a fake facilitator.
+"""Buying credits with USDC (Base) or USDG (Robinhood Chain) over x402 (x402pay.py),
+against a fake facilitator.
 
 The buyer's side is the official x402 client, signing with a wallet made up at random for
 each test (a throwaway test key that never holds anything). Nothing here touches a chain.
@@ -22,8 +23,10 @@ import server
 import x402pay
 
 NETWORK = "eip155:84532"  # base-sepolia
+ROBINHOOD = "eip155:4663"
 PAY_TO = "0x" + "ab" * 20
 USDC_BASE_SEPOLIA = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+USDG_ROBINHOOD = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"
 
 
 class FakeFacilitator:
@@ -33,10 +36,11 @@ class FakeFacilitator:
     def __init__(self):
         self.verified, self.settled = [], []
         self.verify_ok = self.settle_ok = True
+        self.networks = [NETWORK, ROBINHOOD]  # the networks this facilitator handles
 
     def get_supported(self):
         return SupportedResponse(kinds=[SupportedKind(x402_version=2, scheme="exact",
-                                                      network=NETWORK)])
+                                                      network=n) for n in self.networks])
 
     async def verify(self, payload, requirements):
         auth = payload.payload["authorization"]
@@ -63,7 +67,7 @@ def x402(store, devs, monkeypatch):
     so accounts get no starter credits and the numbers below are only what was bought."""
     monkeypatch.setenv("MEMORIA_X402", "on")
     monkeypatch.setenv("MEMORIA_X402_PAY_TO", PAY_TO)
-    for name in ("MEMORIA_X402_NETWORK", "MEMORIA_X402_USD_PER_CREDIT",
+    for name in ("MEMORIA_X402_NETWORKS", "MEMORIA_X402_USD_PER_CREDIT",
                  "MEMORIA_X402_FACILITATOR_URL"):
         monkeypatch.delenv(name, raising=False)
     fake = FakeFacilitator()
@@ -81,20 +85,20 @@ def ask(web, credits, key=None):
     return web.post(f"/x402/credits?credits={credits}", headers=headers)
 
 
-def sign(required_header: str, wallet) -> str:
-    """The buyer's x402 client signs what the 402 answer asked for."""
+def sign(required_header: str, wallet, network=NETWORK) -> str:
+    """The buyer's x402 client signs what the 402 answer asked for, on this network."""
     buyer = x402Client()
-    buyer.register(NETWORK, ExactEvmClientScheme(wallet))
+    buyer.register(network, ExactEvmClientScheme(wallet))
     payload = asyncio.run(buyer.create_payment_payload(
         decode_payment_required_header(required_header)))
     return encode_payment_signature_header(payload)
 
 
-def pay(web, credits, wallet, key=None):
+def pay(web, credits, wallet, key=None, network=NETWORK):
     """Ask, sign, pay. Returns (answer, the payment header, so it can be sent again)."""
     required = ask(web, credits, key)
     assert required.status_code == 402
-    payment = sign(required.headers["payment-required"], wallet)
+    payment = sign(required.headers["payment-required"], wallet, network)
     headers = {"payment-signature": payment, **({"authorization": f"Bearer {key}"} if key else {})}
     return web.post(f"/x402/credits?credits={credits}", headers=headers), payment
 
@@ -135,9 +139,10 @@ def test_config_shows_it_is_on_the_network_price_and_pay_to(x402):
     r = client().get("/x402/config")
     assert r.status_code == 200
     data = r.json()
-    assert data["x402"] is True and data["network"] == "base-sepolia"
-    assert data["network_id"] == NETWORK and data["usd_per_credit"] == "0.01"
-    assert data["pay_to"] == PAY_TO and data["asset"] == "USDC"
+    assert data["x402"] is True and data["usd_per_credit"] == "0.01"
+    assert data["networks"] == [{"network": "base-sepolia", "network_id": NETWORK,
+                                 "token": "USDC", "token_address": USDC_BASE_SEPOLIA}]
+    assert data["pay_to"] == PAY_TO
 
 
 # ---------- paying ----------
@@ -148,18 +153,20 @@ def test_credits_are_added_once_to_the_keys_account(x402, devs):
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["account"] == "acme" and data["credits"] == 5 and data["actions_added"] == 10
-    assert data["usdc"] == "0.05" and data["transaction"] == x402.settled[0]
+    assert data["token"] == "USDC" and data["amount"] == "0.05"
+    assert data["network"] == "base-sepolia" and data["transaction"] == x402.settled[0]
     assert "api_key" not in data  # it already has one
     assert decode_payment_response_header(r.headers["payment-response"]).success
     assert actions("acme") == 10 and len(x402.settled) == 1
     # In the payments history, like $MEMORIA payments (and public when the account says so).
     (paid,) = billing.payments_of("acme")
-    assert paid["paid_with"] == "USDC (x402)" and paid["usdc"] == "0.05"
+    assert paid["paid_with"] == "USDC (x402)" and paid["amount"] == "0.05"
+    assert paid["network"] == "base-sepolia" and paid["token"] == "USDC"
     assert paid["credits"] == 5 and paid["actions"] == 10 and paid["tx_hash"] == x402.settled[0]
     assert paid["explorer"] == f"https://sepolia.basescan.org/tx/{x402.settled[0]}"
     billing.set_public_purchases("acme", True)
     (public,) = web.get("/purchases/acme").json()["purchases"]
-    assert public["paid_with"] == "USDC (x402)" and public["usdc"] == "0.05"
+    assert public["paid_with"] == "USDC (x402)" and public["amount"] == "0.05"
     assert "wallet" not in public
 
 
@@ -226,6 +233,79 @@ def test_a_wallet_already_linked_to_an_account_tops_that_account_up(x402, devs):
     r, _ = pay(client(), 2, wallet)
     assert r.json()["account"] == "globex" and "api_key" not in r.json()
     assert actions("globex") == 4
+
+
+# ---------- USDG on Robinhood Chain, next to USDC on Base ----------
+
+@pytest.fixture
+def both(x402, monkeypatch):
+    monkeypatch.setenv("MEMORIA_X402_NETWORKS", "base-sepolia, robinhood")
+    return x402
+
+
+def test_every_402_lists_usdc_on_base_and_usdg_on_robinhood_to_the_same_address(both):
+    r = ask(client(), 5)
+    assert r.status_code == 402
+    accepts = {a["network"]: a for a in r.json()["accepts"]}
+    assert set(accepts) == {NETWORK, ROBINHOOD}
+    assert accepts[NETWORK]["asset"] == USDC_BASE_SEPOLIA
+    assert accepts[ROBINHOOD]["asset"] == USDG_ROBINHOOD
+    assert accepts[ROBINHOOD]["extra"]["name"] == "Global Dollar"  # (USDG's EIP-712 name)
+    for option in accepts.values():
+        assert option["scheme"] == "exact" and option["payTo"] == PAY_TO
+        assert option["amount"] == "50000"  # 0.05 in both (6 decimals each)
+    header = decode_payment_required_header(r.headers["payment-required"])
+    assert {a.network for a in header.accepts} == {NETWORK, ROBINHOOD}
+    assert [n["token"] for n in client().get("/x402/config").json()["networks"]] ==         ["USDC", "USDG"]
+
+
+def test_a_usdg_payment_on_robinhood_adds_credits_and_records_network_and_token(both, devs):
+    r, _ = pay(client(), 5, Account.create(), key=devs["acme/trader"], network=ROBINHOOD)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["network"] == "robinhood" and data["token"] == "USDG"
+    assert data["amount"] == "0.05" and data["actions_added"] == 10
+    assert data["explorer"] == f"{billing.EXPLORER_URL}/tx/{data['transaction']}"
+    assert actions("acme") == 10
+    (row,) = db.query("SELECT network, token, token_address, amount FROM x402_payments")
+    assert tuple(row) == ("robinhood", "USDG", USDG_ROBINHOOD.lower(), "50000")
+    (paid,) = billing.payments_of("acme")
+    assert paid["paid_with"] == "USDG (x402)" and paid["network"] == "robinhood"
+
+
+def test_the_same_wallet_paying_on_both_chains_tops_up_one_account(both):
+    wallet = Account.create()
+    web = client()
+    on_base = pay(web, 10, wallet, network=NETWORK)[0].json()
+    on_robinhood, _ = pay(web, 4, wallet, network=ROBINHOOD)
+    assert on_robinhood.status_code == 200, on_robinhood.text
+    data = on_robinhood.json()
+    assert data["account"] == on_base["account"] and "api_key" not in data
+    assert "api_key" in on_base  # the key came once, with the first payment
+    assert actions(on_base["account"]) == 28
+    assert len(accounts.keys_of(on_base["account"])) == 1
+    history = {p["network"]: p for p in billing.payments_of(on_base["account"])}
+    assert history["base-sepolia"]["token"] == "USDC" and history["base-sepolia"]["credits"] == 10
+    assert history["robinhood"]["token"] == "USDG" and history["robinhood"]["credits"] == 4
+
+
+def test_a_network_the_facilitator_doesnt_handle_is_left_out_with_a_warning(both, capsys,
+                                                                             monkeypatch):
+    monkeypatch.setattr(x402pay, "_warned", set())
+    both.networks = [NETWORK]  # no Robinhood Chain here
+    web = client()
+    r = ask(web, 5)
+    assert r.status_code == 402
+    assert [a["network"] for a in r.json()["accepts"]] == [NETWORK]  # Base keeps working
+    assert "doesn't take payments on robinhood" in capsys.readouterr().err
+    assert pay(web, 5, Account.create(), network=NETWORK)[0].status_code == 200
+
+
+def test_unknown_network_names_are_left_out_and_the_default_is_base_sepolia(x402, monkeypatch):
+    monkeypatch.setenv("MEMORIA_X402_NETWORKS", "mars, eip155:4663")
+    assert [n["network"] for n in x402pay.config()["networks"]] == ["robinhood"]
+    monkeypatch.setenv("MEMORIA_X402_NETWORKS", "nowhere")
+    assert [n["network"] for n in x402pay.config()["networks"]] == ["base-sepolia"]
 
 
 # ---------- failed or unsettled payments add nothing ----------

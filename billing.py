@@ -430,8 +430,8 @@ def public_purchases(account: str) -> list[dict] | None:
     row = db.query("SELECT public_purchases FROM billing WHERE account = ?", (account,))
     if not row or not row[0]["public_purchases"]:
         return None
-    return [{k: p[k] for k in ("date", "tx_hash", "explorer", "tokens", "paid_with", "usdc",
-                               "credits", "actions") if k in p}
+    return [{k: p[k] for k in ("date", "tx_hash", "explorer", "tokens", "paid_with", "network",
+                               "token", "amount", "credits", "actions") if k in p}
             for p in payments_of(account)]
 
 
