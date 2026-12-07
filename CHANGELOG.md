@@ -5,6 +5,7 @@ All notable changes to Memoria are listed here, newest first.
 ## Unreleased
 
 - Secret guard: save_memory and update_memory refuse a note, reason, topic or source that holds a private key (EVM, Solana, Bitcoin WIF), a BIP-39 seed phrase, or an API key (Memoria, Resend and other common shapes), using the same rules as the memoria-agent plugin. The refusal names the rule and the character position, never the value, and uses no credit. Transaction hashes and wallet addresses still save. Set MEMORIA_SECRET_GUARD=warn to save instead with each secret replaced by [REDACTED] and a secret_warning in the result.
+- restore_memories runs the same secret guard: every memory in the backup (its earlier versions included) is checked before anything is restored or charged, and if any holds a secret the whole restore is refused, listing which memories and which rule, never the value. With MEMORIA_SECRET_GUARD=warn it restores them with each secret replaced by [REDACTED], as new copies signed by the restoring agent, and says which in secret_warning.
 
 ## v0.4.1 (2026-12-05): memory viewer
 

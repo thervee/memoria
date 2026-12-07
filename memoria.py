@@ -631,6 +631,82 @@ def _guard_secrets(fields: dict) -> tuple[dict, str | None]:
                  "Never save private keys, seed phrases, API keys or passwords.")
 
 
+def _redacted(text: str, field: str) -> str:
+    for _, start, end in reversed(find_secrets(text, tx_hashes_ok=field == "source")):
+        text = text[:start] + REDACTED + text[end:]
+    return text
+
+
+def _memory_texts(mem: dict):
+    """(field, text) for every text of an exported memory, its earlier versions included."""
+    for field in ("note", "reason", "topic", "source"):
+        if isinstance(mem.get(field), str):
+            yield field, mem[field]
+    history = mem.get("history")
+    for number, old in enumerate(history if isinstance(history, list) else [], 1):
+        for field in ("note", "reason", "topic"):
+            if isinstance(old, dict) and isinstance(old.get(field), str):
+                yield f"history {number} {field}", old[field]
+
+
+def _secrets_in_memory(mem: dict) -> list[str]:
+    """Which of a memory's texts hold a secret, by rule and position (never the value)."""
+    found = []
+    for field, text in _memory_texts(mem):
+        spans = find_secrets(text, tx_hashes_ok=field == "source")
+        if spans:
+            found.append(_secret_message(spans[0][0], field, spans[0][1]))
+    return found
+
+
+def _redact_memory(mem: dict) -> list[str]:
+    """Replace every secret in this (restored copy of a) memory with [REDACTED], its
+    earlier versions included. Returns what was found, as _secrets_in_memory does."""
+    found = _secrets_in_memory(mem)
+    if found:
+        for field in ("note", "reason", "topic", "source"):
+            if isinstance(mem.get(field), str):
+                mem[field] = _redacted(mem[field], field)
+        if isinstance(mem.get("history"), list):
+            mem["history"] = [
+                {**old, **{f: _redacted(old[f], f) for f in ("note", "reason", "topic")
+                           if isinstance(old.get(f), str)}} if isinstance(old, dict) else old
+                for old in mem["history"]]
+    return found
+
+
+def _memory_label(mem: dict, number: int) -> str:
+    mid = mem.get("id")  # (an ID that isn't the normal shape is never shown: it could be anything)
+    return mid if isinstance(mid, str) and MEMORY_ID_SHAPE.match(mid) else f"memory {number}"
+
+
+SECRETS_LISTED = 20  # a refused restore lists at most this many memories
+
+
+def _check_export_secrets(parts: list) -> None:
+    """Refuse the whole restore if any memory in any part holds a secret, listing which
+    memories and which rule (never the value). Runs before anything is paid or restored."""
+    found = []
+    for part_number, part in enumerate(parts, 1):
+        if isinstance(part, str):
+            try:
+                part = json.loads(part)
+            except ValueError:
+                continue  # (restoring it then says the file isn't valid JSON)
+        memories = part.get("memories") if isinstance(part, dict) else None
+        for number, mem in enumerate(memories if isinstance(memories, list) else [], 1):
+            if isinstance(mem, dict):
+                for why in _secrets_in_memory(mem):
+                    where = f"part {part_number}, " if len(parts) > 1 else ""
+                    found.append(f"{where}{_memory_label(mem, number)}: {why}")
+    if found:
+        listed = "; ".join(found[:SECRETS_LISTED]) + (
+            f"; and {len(found) - SECRETS_LISTED} more" if len(found) > SECRETS_LISTED else "")
+        raise MemoriaError(
+            f"Nothing was restored, and no actions were used: {listed}. Memoria never stores "
+            "private keys, seed phrases, API keys or passwords.")
+
+
 SIGNED_FIELDS = ("id", "agent_id", "created_at", "topic", "confidence", "note", "reason",
                  "updated_at", "updated_by")
 
@@ -1740,15 +1816,20 @@ async def restore_memories(agent_id: str, export, account: str = LOCAL,
             export = json.loads(export)
         except ValueError:
             raise MemoriaError("The export file isn't valid JSON.") from None
+    redact = secret_guard_mode() == "warn"
     if not (isinstance(export, dict) and "parts" in export and "format" not in export):
-        return await _restore_part(agent_id, export, account, pay, refund)
+        if not redact:
+            _check_export_secrets([export])
+        return await _restore_part(agent_id, export, account, pay, refund, redact)
     parts = export["parts"]
     if not isinstance(parts, list) or not parts:
         raise MemoriaError("The export has no parts to restore.")
+    if not redact:
+        _check_export_secrets(parts)  # (every part, before any part is restored)
     results = []
     for number, part in enumerate(parts, 1):
         try:
-            results.append(await _restore_part(agent_id, part, account, pay, refund))
+            results.append(await _restore_part(agent_id, part, account, pay, refund, redact))
         except MemoriaError as e:
             raise MemoriaError(f"Part {number} of {len(parts)}: {e}"
                                + (" The parts before it were restored." if results else "")
@@ -1761,11 +1842,14 @@ async def restore_memories(agent_id: str, export, account: str = LOCAL,
     merged["signer_known_here"] = all(r["signer_known_here"] for r in results)
     merged["parts_restored"] = len(results)
     merged["note"] = results[0]["note"]
+    warnings = [r["secret_warning"] for r in results if r.get("secret_warning")]
+    if warnings:
+        merged["secret_warning"] = " ".join(warnings)
     return merged
 
 
 async def _restore_part(agent_id: str, export, account: str = LOCAL,
-                        pay=None, refund=None) -> dict:
+                        pay=None, refund=None, redact: bool = False) -> dict:
     """Load an export file's memories into this agent's account, as this agent's own.
 
     The file's signature and every memory's signature are checked first. A file that
@@ -1780,6 +1864,8 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
     pay(): called (in a worker thread) before each memory is restored; may raise
     ValueError when the balance is empty, which stops the restore. refund(): gives back
     one payment when a memory then can't be restored (e.g. the account is full).
+    redact: MEMORIA_SECRET_GUARD=warn: each secret is replaced by [REDACTED] (and that
+    memory is restored as a re-signed copy, since its old signature no longer fits).
     """
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
@@ -1814,7 +1900,7 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
     same_owner = (from_account, from_agent) == (account, agent_id)
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
-        restored, skipped, stopped = [], [], []
+        restored, skipped, stopped, redacted = [], [], [], []
         prefixes = db.word_search_topics(account)  # (word-search-only: never sent to Cognee)
         for number, original in enumerate(export["memories"]):
             original_id = str(original.get("id"))
@@ -1846,6 +1932,7 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
                 break
             mem = {field: original[field] for field in EXPORT_FIELDS if field in original}
             mem.update(visibility="private", shared_with=[])  # old shares don't carry over
+            found = _redact_memory(mem) if redact else []
             word_only = _under_prefixes(mem.get("topic"), prefixes)
             if not known:
                 # Signed by an agent that isn't on this server: anyone could have made that
@@ -1857,7 +1944,7 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
                     "claimed_created_at": mem.get("created_at"),
                     "claimed_updated_at": mem.get("updated_at")})
                 mem.update(created_at=_now(), updated_at=None, updated_by=None)
-            if not (same_owner and known and db.add_memory({**mem})):
+            if not (same_owner and known and not found and db.add_memory({**mem})):
                 # A copy owned by this agent: re-signed by it (its account and author changed,
                 # or the ID is taken), noting which memory it came from.
                 mem.update(account=account, agent_id=agent_id, restored_from=original_id)
@@ -1884,15 +1971,17 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
                     db.put_memory(mem)
             restored.append({"memory_id": mem["id"], "restored_from": original_id,
                              **({} if known else {"origin": "unverified"})})
-        return restored, skipped, stopped
+            if found:
+                redacted.append(f"{_memory_label(original, number + 1)}: {'; '.join(found)}")
+        return restored, skipped, stopped, redacted
 
-    restored, skipped, stopped = await _locked(in_database)
+    restored, skipped, stopped, redacted = await _locked(in_database)
     _log(who, "restore", restored=len(restored), skipped=len(skipped), refused=len(problems),
          not_restored=len(stopped) + len(bad_ids), exported_by=exporter,
          **({} if known else {"origin": "unverified"}))
     if restored:
         _kick()  # the background worker adds them to search
-    return {
+    out = {
         "restored_count": len(restored),
         "restored": restored,
         "skipped_already_here": skipped,
@@ -1904,6 +1993,12 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
         "note": ("Restored memories are private to you; share them again with share_memory "
                  "if needed. Outcomes stay in the export file but aren't restored."),
     }
+    if redacted:
+        out["secret_warning"] = (
+            "; ".join(redacted) + f". Those memories were restored with each secret replaced "
+            f"by {REDACTED}, as new copies signed by you. Never save private keys, seed "
+            "phrases, API keys or passwords.")
+    return out
 
 
 def memory_versions(memory_id: str) -> dict | None:

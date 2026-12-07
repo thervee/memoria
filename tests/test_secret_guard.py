@@ -198,3 +198,97 @@ def test_a_refusal_inside_memoria_is_given_back_too(on, memoria_url, monkeypatch
             await mem.save(FAKE["Resend key"], reason="r", topic="project/demo")
     run_as(on["acme/trader"], memoria_url, work)
     assert actions() == 20
+
+
+# ---------- restore_memories ----------
+
+def export_with_secrets(monkeypatch, agent="alice", account=m.LOCAL):
+    """A signed export holding obviously fake secrets, as if its memories were saved before
+    the guard existed. Returns (export, {name: memory ID})."""
+    real_guard = m._guard_secrets
+    monkeypatch.setattr(m, "_guard_secrets", lambda fields: (fields, None))
+    ids = {
+        "clean": save(f"Paid {ADDRESS}; tx {TX_HASH}.", agent=agent, account=account,
+                      source=TX_HASH)["memory_id"],
+        "evm": save(FAKE["EVM private key"], agent=agent, account=account)["memory_id"],
+        "seed": save("Fine note.", agent=agent, account=account,
+                     reason=FAKE["seed phrase"])["memory_id"],
+        "old": save("Fine for now.", agent=agent, account=account)["memory_id"],
+    }
+    update(ids["old"], "Rotated: nothing secret here now.", agent=agent, account=account)
+    mem = m.db.get_memory(ids["old"])  # (an earlier version that held a key)
+    mem["history"][0]["note"] = FAKE["Memoria key"]
+    m.db.put_memory(mem)
+    monkeypatch.setattr(m, "_guard_secrets", real_guard)  # (the guard is back on)
+    export = asyncio.run(m.export_memories(agent, account=account))
+    assert export["part_count"] == 1
+    for mid in ids.values():
+        asyncio.run(m.delete_memory(agent, mid, account=account))
+    return export["parts"][0], ids
+
+
+def test_a_restore_holding_secrets_is_refused_whole_listing_memories_and_rules(store, monkeypatch):
+    part, ids = export_with_secrets(monkeypatch)
+    with pytest.raises(m.MemoriaError) as e:
+        asyncio.run(m.restore_memories("alice", part))
+    message = str(e.value)
+    assert message.startswith("Nothing was restored, and no actions were used:")
+    assert f"{ids['evm']}: note holds what looks like a secret (EVM private key, at character 18)" \
+        in message
+    assert f"{ids['seed']}: reason holds what looks like a secret (seed phrase" in message
+    assert f"{ids['old']}: history 1 note holds what looks like a secret (Memoria key" in message
+    assert ids["clean"] not in message  # a tx hash and an address are fine
+    for value in ("deadbeef", "abandon", "FAKEFAKE"):
+        assert value not in message
+    assert m.db.all_memories() == []  # nothing restored, not even the clean memory
+
+
+def test_a_whole_export_is_checked_part_by_part_before_any_part_is_restored(store, monkeypatch):
+    part, ids = export_with_secrets(monkeypatch)
+    clean = {**part, "memories": [mem for mem in part["memories"] if mem["id"] == ids["clean"]]}
+    with pytest.raises(m.MemoriaError, match=rf"part 2, {ids['evm']}: note holds"):
+        asyncio.run(m.restore_memories("alice", {"parts": [clean, part]}))
+    assert m.db.all_memories() == []  # not even part 1
+
+
+def test_a_strange_memory_id_is_never_shown(store, monkeypatch):
+    part, ids = export_with_secrets(monkeypatch)
+    for mem in part["memories"]:
+        if mem["id"] == ids["evm"]:
+            mem["id"] = "re_FAKE_00000000000000000000"  # (it isn't shown, so it can't leak)
+    with pytest.raises(m.MemoriaError) as e:
+        asyncio.run(m.restore_memories("alice", part))
+    assert "re_FAKE" not in str(e.value) and "memory " in str(e.value)
+
+
+def test_a_refused_restore_uses_no_action(on, monkeypatch):
+    import server
+    part, _ = export_with_secrets(monkeypatch, agent="trader", account="acme")
+    start = actions("globex")
+
+    class Ctx:  # what MCP hands the tool: the caller, as proven by its key
+        headers = {server.AGENT_HEADER: "analyst", server.ACCOUNT_HEADER: "globex"}
+    with pytest.raises(Exception, match="Nothing was restored, and no actions were used"):
+        asyncio.run(server.restore_memories(part, Ctx()))
+    assert actions("globex") == start and m.db.count_memories("globex") == 0
+
+
+def test_warn_restores_with_secrets_redacted_and_says_which(store, monkeypatch):
+    part, ids = export_with_secrets(monkeypatch)
+    monkeypatch.setenv("MEMORIA_SECRET_GUARD", "warn")
+    result = asyncio.run(m.restore_memories("alice", part))
+    assert result["restored_count"] == 4
+    by_origin = {r["restored_from"]: m.db.get_memory(r["memory_id"]) for r in result["restored"]}
+    assert by_origin[ids["clean"]]["id"] == ids["clean"]  # untouched: back as it was
+    assert by_origin[ids["evm"]]["note"] == "my wallet key is [REDACTED] keep it"
+    assert by_origin[ids["seed"]]["reason"] == "Recovery words: [REDACTED]."
+    assert by_origin[ids["old"]]["history"][0]["note"] == "use [REDACTED] for the demo"
+    for name in ("evm", "seed", "old"):  # a re-signed copy, since the old signature can't fit
+        copy_ = by_origin[ids[name]]
+        assert copy_["restored_from"] == ids[name] and m._public(copy_)["verification"] == "verified"
+    warning = result["secret_warning"]
+    assert f"{ids['evm']}: note holds what looks like a secret (EVM private key" in warning
+    assert ids["clean"] not in warning and "[REDACTED]" in warning
+    stored = everything_stored()
+    for value in ("deadbeef", "abandon abandon", "FAKEFAKE"):
+        assert value not in stored and value not in warning
