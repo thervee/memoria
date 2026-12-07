@@ -56,6 +56,7 @@ import accounts
 import db
 import identity
 import limits
+import proofs
 from paths import STORE
 
 cognee = None  # Cognee, loaded the first time it's needed: see _engine()
@@ -770,6 +771,10 @@ def _public(mem: dict) -> dict:
         # Where the claim came from, so readers can check it. "no source" means it can't be.
         "source": mem.get("source") or NO_SOURCE,
         "has_source": bool(mem.get("source")),
+        # A source that is checkable proof, e.g. a Stuntman record link to a signed
+        # practice trade: {"kind", "label", "url"}. Left out for an ordinary source.
+        **({"proof": proofs.describe(mem.get("source"))} if proofs.kind_of(mem.get("source"))
+           else {}),
         "confidence": mem["confidence"],
         "saved_by": mem["agent_id"],
         "saved_at": mem["created_at"],

@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import paths
+import proofs
 
 HERE = Path(__file__).resolve().parent
 DB_FILE = paths.STORE / "memoria.db"
@@ -78,7 +79,8 @@ CREATE TABLE IF NOT EXISTS memories (
     unverified_origin TEXT,                     -- JSON: restored from a file signed by an agent
                                                 -- not on this server (what the file claimed)
     valid_until   TEXT,                         -- UTC time the memory goes stale (none: never)
-    project       TEXT NOT NULL DEFAULT 'default'  -- keeps one repo's or product's memories apart
+    project       TEXT NOT NULL DEFAULT 'default', -- keeps one repo's or product's memories apart
+    proof         TEXT                          -- the source is checkable proof (proofs.py)
 );
 CREATE INDEX IF NOT EXISTS memories_by_owner ON memories(account, agent_id);
 CREATE INDEX IF NOT EXISTS memories_waiting ON memories(needs_sync) WHERE needs_sync = 1;
@@ -230,7 +232,7 @@ CREATE TABLE IF NOT EXISTS wallet_proofs (
 
 MEMORY_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence", "note",
                  "reason", "source", "updated_at", "updated_by", "visibility", "shared_with", "share_expires_at",
-                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "project", "needs_sync", "sync_version", "processed", "added_version",
+                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "project", "proof", "needs_sync", "sync_version", "processed", "added_version",
                  "data_id", "dataset_id")
 JSON_FIELDS = {"shared_with": [], "signature": None, "history": [], "unverified_origin": None}
 TRUE_FALSE_FIELDS = ("needs_sync", "processed")
@@ -289,6 +291,14 @@ def connection() -> sqlite3.Connection:
             if "project" not in memory_columns:
                 conn.execute("ALTER TABLE memories ADD COLUMN project TEXT NOT NULL "
                              "DEFAULT 'default'")
+            # A memory whose source is checkable proof is marked (proofs.py); older memories
+            # with such a source get the mark now.
+            if "proof" not in memory_columns:
+                conn.execute("ALTER TABLE memories ADD COLUMN proof TEXT")
+                for row in conn.execute("SELECT id, source FROM memories WHERE source IS NOT NULL")                        .fetchall():
+                    if proofs.kind_of(row["source"]):
+                        conn.execute("UPDATE memories SET proof = ? WHERE id = ?",
+                                     (proofs.kind_of(row["source"]), row["id"]))
             # x402 payments record their token too; older ones (all USDC on Base) have none.
             x402_columns = {row[1] for row in conn.execute("PRAGMA table_info(x402_payments)")}
             for column in ("token", "token_address"):
@@ -356,6 +366,8 @@ def _to_row(mem: dict) -> list:
             value = value or DEFAULT_PROJECT
         elif field == "sync_version":
             value = int(value or 0)
+        elif field == "proof":
+            value = proofs.kind_of(mem.get("source"))  # (always from the source itself)
         values.append(value)
     return values
 

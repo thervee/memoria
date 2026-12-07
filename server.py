@@ -361,7 +361,10 @@ async def find_memory(query: str, ctx: Context, topic: str | None = None,
     Only returns memories you are allowed to read: your own, plus ones shared with you.
     Each memory comes with its signature check ("verified" or "NOT verified") and its
     "source": where the claim came from, or "no source" if none was given, in which
-    case the claim can't be checked. Each also has an "outcomes" summary: how often it
+    case the claim can't be checked. A source that is exactly a Stuntman record link
+    (https://stuntmanhq.xyz/a/<0x address>/t/<number>) also comes with a "proof" (label
+    "proof: Stuntman practice trade" and the link): checkable proof of a signed practice
+    trade. Each also has an "outcomes" summary: how often it
     helped (success / failure / mixed), the latest outcome and whether the outcomes'
     signatures checked out. Memories that helped rank a little higher.
 

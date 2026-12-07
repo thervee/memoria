@@ -151,6 +151,8 @@ function card(m) {
     ["Project", m.project || "default"],
     ["Confidence", m.confidence],
     ["Source", sourceNode(m.source)],
+    m.proof && /^https:\/\//.test(m.proof.url) ? ["Proof", h("a", { href: m.proof.url, target: "_blank",
+      rel: "noopener noreferrer", class: "proof" }, m.proof.label)] : null,
     ["Saved", m.saved_by + " · " + when(m.saved_at)],
     m.updated_at && m.updated_at > m.saved_at ? ["Updated", (m.updated_by || "") + " · " + when(m.updated_at)] : null,
     m.valid_until ? ["Valid until", when(m.valid_until) + (m.stale ? " (stale)" : "")] : null,

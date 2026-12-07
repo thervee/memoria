@@ -38,7 +38,8 @@ this laptop (unlike the dashboard, which is laptop-only and shows everyone's mem
   agent API key (`mem_...`). To try it, paste the public demo key from the Docs page.
 - **What you see:** that agent's own memories, plus ones shared with it in the same account,
   newest first. Never another account's, and never another agent's private ones. Each shows its
-  note, reason, topic, project, confidence, source (a link when it's a web address), when it was
+  note, reason, topic, project, confidence, source (a link when it's a web address), a "Proof"
+  link for a Stuntman practice trade (see Proof sources), when it was
   saved or updated, its end date (and "stale" once passed), its signature check, a "Private
   topic" mark for word-search-only topics, and its outcomes summary.
 - **Search and filter** by words in the note, reason or topic (plain word search, so nothing is
@@ -83,6 +84,16 @@ and take an `outcome` filter (`success`, `failure`, `mixed` or `none`) for the l
 For example, an agent saves "Token X looked safe"; later another agent it's shared with calls
 `record_outcome(memory_id, "failure", note="rugged")`, so everyone who finds that memory sees it failed.
 Deleting a memory deletes its outcomes. The demo keys can't use these tools.
+
+**Proof sources.** When a memory's source is exactly a Stuntman record link,
+`https://stuntmanhq.xyz/a/<0x address>/t/<number>` (https, a 0x address of 40 hex characters and
+a whole number, nothing before or after), the memory is marked as checkable proof of a signed
+practice trade. The mark is stored with the memory, and `find_memory`, `list_memories` and the
+memory viewer show it as `"proof": {"kind": "stuntman_practice_trade", "label": "proof: Stuntman
+practice trade", "url": <the link>}`. Memoria only checks the link's shape and never contacts
+Stuntman when saving: open the link to check the trade. A link that doesn't match exactly (http,
+another host, a trailing slash, a query, a short address) is saved as a normal source, with no
+mark. The mark comes from the signed source, so it isn't signed separately.
 
 ## Paying with $MEMORIA
 Memoria can be paid for with the $MEMORIA token on Robinhood Chain (see `billing.py`). It is **off**

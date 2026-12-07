@@ -4,6 +4,7 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+- Proof sources: a memory whose source is exactly a Stuntman record link, https://stuntmanhq.xyz/a/<0x address>/t/<number>, is marked as checkable proof of a signed practice trade. The mark is stored with the memory (older memories with such a source get it when the database opens) and shown in find_memory and list_memories results and in the memory viewer as "proof: Stuntman practice trade" with the link. Nothing calls Stuntman when saving; links that don't match exactly are saved as normal sources.
 - x402: no more 1,000-credit maximum. POST /x402/credits?credits=N takes any whole number from 1 up (digits only), and the price is worked out exactly in whole-number maths, however large N is. Only amounts too large to pay in one on-chain payment or to hold in an account's balance are refused, before any payment is taken. MEMORIA_X402_USD_PER_CREDIT can have at most 6 decimals (the tokens' smallest unit), so no price is ever rounded.
 
 ## v0.5.0 (2026-12-07)
