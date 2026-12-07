@@ -23,10 +23,14 @@ def two(both, monkeypatch):
     fakes = {DEFAULT: both, PRIORS: priors}
     asked = []
 
-    def facilitator(url):
+    def facilitator(url, key=None):
         asked.append(url)
         return fakes[url]
     monkeypatch.setattr(x402pay, "_facilitator", facilitator)
+
+    async def chain_receipt(tx):  # (whichever fake settled it)
+        return both.receipts.get(tx) or priors.receipts.get(tx)
+    monkeypatch.setattr(x402pay, "_receipt", chain_receipt)
     return {"default": both, "priors": priors, "fakes": fakes, "asked": asked}
 
 
@@ -72,7 +76,7 @@ def test_the_base_setup_is_unchanged(x402, monkeypatch):
     monkeypatch.setenv("MEMORIA_X402_FACILITATOR_URL", PAYAI)
     x402.networks = ["eip155:8453"]
     urls = []
-    monkeypatch.setattr(x402pay, "_facilitator", lambda url: urls.append(url) or x402)
+    monkeypatch.setattr(x402pay, "_facilitator", lambda url, key=None: urls.append(url) or x402)
     data = client().get("/x402/config").json()
     assert [(n["network_id"], n["token"], n["facilitator"]) for n in data["networks"]] == [
         ("eip155:8453", "USDC", PAYAI)]

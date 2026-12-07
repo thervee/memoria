@@ -52,6 +52,19 @@ Settings (environment variables):
                                  Each payment is verified and settled by its own network's
                                  facilitator. A pair that can't be read is left out, with a
                                  warning in the log
+  MEMORIA_X402_FACILITATOR_KEYS  optional: a facilitator API key per network, as network=key
+                                 pairs separated by commas (e.g. robinhood=<key>). Sent as
+                                 "Authorization: Bearer <key>" on every call to that network's
+                                 facilitator (supported, verify and settle). Never logged,
+                                 printed or shown in /x402/config
+
+USDG on Robinhood Chain moves nothing on an authorization that was already used or cancelled,
+yet the transaction still succeeds, so neither the facilitator's settle answer nor the
+transaction's status proves a payment (see @priors/x402 on npm). For it, Memoria reads the
+settle transaction's receipt from the Robinhood Chain RPC (MEMORIA_RPC_URL, as for $MEMORIA)
+and adds credits only if it has USDG's AuthorizationUsed for this payment followed by a
+Transfer of the full price to MEMORIA_X402_PAY_TO. Otherwise the answer says the payment moved
+nothing and no credits are added.
 """
 import asyncio
 import hashlib
@@ -67,6 +80,7 @@ from urllib.parse import parse_qs
 
 from x402 import PaymentPayload, ResourceConfig, ResourceInfo, x402ResourceServer
 from x402.http import FacilitatorConfig, HTTPFacilitatorClient
+from x402.http.facilitator_client_base import AuthHeaders
 from x402.http.constants import DEFAULT_FACILITATOR_URL
 from x402.http.utils import (decode_payment_signature_header, encode_payment_required_header,
                              encode_payment_response_header)
@@ -153,6 +167,29 @@ def _facilitators(networks: list[str], default: str) -> dict[str, str]:
     return {name: own.get(name, default) for name in networks}
 
 
+def _facilitator_keys(networks: list[str]) -> dict[str, str]:
+    """Each network's facilitator API key from MEMORIA_X402_FACILITATOR_KEYS (network=key
+    pairs), for the networks that have one. Kept out of settings(), and never logged: a
+    warning names the network at most, never the key."""
+    keys: dict[str, str] = {}
+    for item in re.split(r"[\s,]+", os.environ.get("MEMORIA_X402_FACILITATOR_KEYS", "").strip()):
+        if not item:
+            continue
+        name, sep, key = item.partition("=")
+        name = NAMES.get(name.strip().lower(), name.strip().lower())
+        if not sep or name not in NETWORKS:
+            _warn("MEMORIA_X402_FACILITATOR_KEYS: an entry isn't network=key for a network "
+                  f"Memoria takes payments on ({', '.join(NETWORKS)}), so it's left out.")
+        elif not re.fullmatch(r"[\x21-\x7e]+", key):
+            _warn(f"MEMORIA_X402_FACILITATOR_KEYS: the key for {name} is empty or has characters "
+                  "a key can't have, so it's left out.")
+        elif name in keys and keys[name] != key:
+            _warn(f"MEMORIA_X402_FACILITATOR_KEYS: {name} is given twice; using the first.")
+        else:
+            keys.setdefault(name, key)
+    return {name: key for name, key in keys.items() if name in networks}
+
+
 def token_of(network_id: str) -> dict:
     """The network's stablecoin: {"asset", "symbol", "decimals", ...} (from the x402 package)."""
     return get_default_asset(network_id)
@@ -235,22 +272,38 @@ async def config() -> dict:
 
 # ---------- the facilitator (replaced in the tests) ----------
 
-def _facilitator(url: str):
-    return HTTPFacilitatorClient(FacilitatorConfig(url=url))
+class _BearerKey:
+    """Sends "Authorization: Bearer <key>" on supported, verify and settle."""
+
+    def __init__(self, key: str):
+        self._key = key
+
+    def __repr__(self) -> str:  # (never shows the key)
+        return "_BearerKey(<hidden>)"
+
+    def get_auth_headers(self) -> AuthHeaders:
+        header = {"Authorization": f"Bearer {self._key}"}
+        return AuthHeaders(verify=dict(header), settle=dict(header), supported=dict(header))
+
+
+def _facilitator(url: str, key: str | None = None):
+    return HTTPFacilitatorClient(FacilitatorConfig(
+        url=url, auth_provider=_BearerKey(key) if key else None))
 
 
 _servers: dict = {}
 _servers_lock = threading.Lock()
 
 
-def _resource_server(url: str, names: list[str]) -> x402ResourceServer:
-    """The x402 resource server for one facilitator and the networks it's used for, set up
-    once (it asks the facilitator which networks it handles, so this runs in a worker
-    thread)."""
-    key = (url, tuple(names))
+def _resource_server(url: str, names: list[str], api_key: str | None = None) -> x402ResourceServer:
+    """The x402 resource server for one facilitator (with its API key, if any) and the
+    networks it's used for, set up once (it asks the facilitator which networks it handles,
+    so this runs in a worker thread)."""
+    key = (url, tuple(names),  # (a hash of the API key, so a new key gets a new setup)
+           hashlib.sha256(api_key.encode()).hexdigest() if api_key else None)
     with _servers_lock:
         if key not in _servers:
-            server = x402ResourceServer(_facilitator(url))
+            server = x402ResourceServer(_facilitator(url, api_key))
             for name in names:
                 server.register(NETWORKS[name][0], ExactEvmServerScheme())
             server.initialize()
@@ -262,13 +315,14 @@ def _resource_servers(s: dict) -> dict:
     """Each network's x402 resource server: one per facilitator, used only for the networks
     it's set for, so each payment is verified and settled by its own network's facilitator.
     A facilitator that can't be reached leaves out only its own networks (with a warning)."""
-    groups: dict[str, list[str]] = {}
+    keys = _facilitator_keys(s["networks"])
+    groups: dict[tuple, list[str]] = {}
     for name in s["networks"]:
-        groups.setdefault(s["facilitators"][name], []).append(name)
+        groups.setdefault((s["facilitators"][name], keys.get(name)), []).append(name)
     servers = {}
-    for url, names in groups.items():
+    for (url, api_key), names in groups.items():
         try:
-            server = _resource_server(url, names)
+            server = _resource_server(url, names, api_key)
         except Exception as e:
             _warn(f"the facilitator for {', '.join(names)} isn't ready: {type(e).__name__}. "
                   "It's left out; the other networks keep working.")
@@ -558,6 +612,26 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
                                       "or added: " + (settled.error_reason or "unknown reason")
                                       + ".")
     tx = settled.transaction.lower()
+    if matched.network == ROBINHOOD_ID and matched.asset.lower() == USDG_ADDRESS:
+        # USDG's success isn't proof of payment: check what the transaction actually moved.
+        moved = await _usdg_moved(tx, payload, matched)
+        if moved is False:
+            await asyncio.to_thread(_release, key)
+            print(f"Memoria x402: a USDG settlement moved nothing (settlement_moved_nothing); "
+                  f"payment reference {key[:16]}, transaction {tx}.", file=sys.stderr, flush=True)
+            return await payment_required(
+                "The payment moved nothing (settlement_moved_nothing): the settle transaction "
+                "shows no USDG transfer of the full price to Memoria, so no credits were added. "
+                "Sign a new payment and try again.")
+        if moved is None:  # the receipt couldn't be read: no credits until someone checks
+            await asyncio.to_thread(_mark_unsettled, key, tx)
+            print(f"Memoria x402: couldn't read the receipt of a USDG settlement; payment "
+                  f"reference {key[:16]}, transaction {tx}.", file=sys.stderr, flush=True)
+            return 502, {**signup._error(
+                "The payment's transaction couldn't be checked on Robinhood Chain just now, so "
+                "no credits were added yet. If USDG left your wallet, contact Memoria with "
+                f"payment reference {key[:16]} (transaction {tx}) to have them added by hand."),
+                "payment_reference": key[:16], "transaction": tx}, []
     try:
         return await _credit(settled, matched, key, credits, account, agent, wallet, network,
                              token, tx)
@@ -582,6 +656,63 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
                        f"{key[:16]} (transaction {tx}) to have them added by hand.")
         return 502, {**signup._error(message), "payment_reference": key[:16],
                      "transaction": tx}, []
+
+
+ROBINHOOD_ID = NETWORKS["robinhood"][0]
+USDG_ADDRESS = get_default_asset(ROBINHOOD_ID)["asset"].lower()
+# keccak256 of the event signatures, as USDG (EIP-3009) and every ERC-20 emit them
+AUTHORIZATION_USED = "0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5"
+TRANSFER = billing.TRANSFER_TOPIC
+RECEIPT_WAIT_SECONDS = 10  # how long to keep asking the RPC for the settle receipt
+
+
+async def _receipt(tx: str) -> dict | None:
+    """The transaction's receipt from Robinhood Chain (None until it's there). Replaced by a
+    fake chain in the tests."""
+    return await billing.rpc("eth_getTransactionReceipt", [tx])
+
+
+async def _usdg_moved(tx: str, payload: PaymentPayload, matched) -> bool | None:
+    """Whether a USDG settle transaction really paid: True if its receipt succeeded and has
+    USDG's AuthorizationUsed for this payment's authorizer and nonce, followed by a USDG
+    Transfer from that wallet of at least the full price to the pay-to address; False if the
+    receipt says otherwise; None if the receipt couldn't be read in time."""
+    auth = payload.payload.get("authorization") or {}
+    payer, nonce = str(auth.get("from", "")).lower(), str(auth.get("nonce", "")).lower()
+    receipt = None
+    deadline = asyncio.get_running_loop().time() + RECEIPT_WAIT_SECONDS
+    while True:
+        left = deadline - asyncio.get_running_loop().time()
+        try:
+            receipt = await asyncio.wait_for(_receipt(tx), timeout=max(left, 0.1))
+        except Exception as e:
+            _warn(f"reading a USDG receipt failed: {type(e).__name__}")
+            receipt = None
+        if receipt is not None or asyncio.get_running_loop().time() >= deadline:
+            break
+        await asyncio.sleep(min(1.0, max(deadline - asyncio.get_running_loop().time(), 0)))
+    if receipt is None:
+        return None
+    try:
+        if receipt.get("status") != "0x1" or str(receipt.get("transactionHash", tx)).lower() != tx:
+            return False
+        used_at = None
+        for log in sorted(receipt.get("logs") or [], key=lambda log: int(log["logIndex"], 16)):
+            topics = [str(t).lower() for t in log.get("topics") or []]
+            if str(log.get("address", "")).lower() != USDG_ADDRESS or not topics:
+                continue
+            if (topics[0] == AUTHORIZATION_USED and len(topics) == 3
+                    and billing._address_from_topic(topics[1]) == payer and topics[2] == nonce):
+                used_at = int(log["logIndex"], 16)
+            elif (topics[0] == TRANSFER and len(topics) == 3 and used_at is not None
+                  and int(log["logIndex"], 16) > used_at
+                  and billing._address_from_topic(topics[1]) == payer
+                  and billing._address_from_topic(topics[2]) == matched.pay_to.lower()
+                  and int(log.get("data") or "0x0", 16) >= int(matched.amount)):
+                return True
+    except (KeyError, TypeError, ValueError):
+        return False  # a receipt that can't be read as USDG logs shows no payment
+    return False
 
 
 async def _credit(settled, matched, key, credits, account, agent, wallet, network, token,

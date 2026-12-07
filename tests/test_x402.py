@@ -36,6 +36,7 @@ class FakeFacilitator:
 
     def __init__(self):
         self.verified, self.settled = [], []
+        self.receipts = {}  # each settle transaction's receipt, as the chain would give it
         self.verify_ok = self.settle_ok = True
         self.networks = [NETWORK, ROBINHOOD]  # the networks this facilitator handles
 
@@ -58,8 +59,24 @@ class FakeFacilitator:
                                   transaction="", network=requirements.network)
         tx = "0x" + hashlib.sha256(auth["nonce"].encode()).hexdigest()
         self.settled.append(tx)
+        self.receipts[tx] = receipt(tx, requirements.asset, auth["from"], auth["nonce"],
+                                    requirements.pay_to, int(requirements.amount))
         return SettleResponse(success=True, transaction=tx, network=requirements.network,
                               payer=auth["from"], amount=requirements.amount)
+
+
+def topic(address):
+    return "0x" + "0" * 24 + address.lower()[2:]
+
+
+def receipt(tx, asset, payer, nonce, pay_to, amount, status="0x1"):
+    """A settle transaction's receipt with the token's logs: EIP-3009's AuthorizationUsed
+    (authorizer, nonce), then the Transfer from the payer to the pay-to address."""
+    return {"transactionHash": tx, "status": status, "logs": [
+        {"address": asset.lower(), "logIndex": "0x0",
+         "topics": [x402pay.AUTHORIZATION_USED, topic(payer), nonce.lower()], "data": "0x"},
+        {"address": asset.lower(), "logIndex": "0x1",
+         "topics": [x402pay.TRANSFER, topic(payer), topic(pay_to)], "data": hex(amount)}]}
 
 
 @pytest.fixture
@@ -69,11 +86,17 @@ def x402(store, devs, monkeypatch):
     monkeypatch.setenv("MEMORIA_X402", "on")
     monkeypatch.setenv("MEMORIA_X402_PAY_TO", PAY_TO)
     for name in ("MEMORIA_X402_NETWORKS", "MEMORIA_X402_USD_PER_CREDIT",
-                 "MEMORIA_X402_FACILITATOR_URL", "MEMORIA_X402_FACILITATORS"):
+                 "MEMORIA_X402_FACILITATOR_URL", "MEMORIA_X402_FACILITATORS",
+                 "MEMORIA_X402_FACILITATOR_KEYS"):
         monkeypatch.delenv(name, raising=False)
     fake = FakeFacilitator()
-    monkeypatch.setattr(x402pay, "_facilitator", lambda url: fake)
+    monkeypatch.setattr(x402pay, "_facilitator", lambda url, key=None: fake)
     monkeypatch.setattr(x402pay, "_servers", {})
+
+    async def chain_receipt(tx):  # (Robinhood Chain, as the fake facilitator settled it)
+        return fake.receipts.get(tx)
+    monkeypatch.setattr(x402pay, "_receipt", chain_receipt)
+    monkeypatch.setattr(x402pay, "RECEIPT_WAIT_SECONDS", 1)
     return fake
 
 

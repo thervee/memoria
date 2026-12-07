@@ -197,6 +197,21 @@ Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can a
   address) is left out with a warning in the log. Priors' facilitator takes x402 version 2
   "exact" payments on Robinhood Chain (`eip155:4663`) in USDG (`0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`),
   which is exactly what Memoria asks for there.
+- **Facilitator keys:** `MEMORIA_X402_FACILITATOR_KEYS` gives a network's facilitator an API key, as
+  comma-separated `network=key` pairs (for example `robinhood=<your Priors merchant key>`). Memoria sends it
+  as `Authorization: Bearer <key>` on every call to that network's facilitator (supported, verify and
+  settle), and nothing extra to the others. Keys are never logged, printed or shown in `/x402/config`; keep
+  them in the server's environment, never in Git.
+- **USDG is checked on chain:** USDG moves nothing on an authorization that was already used or cancelled,
+  yet the transaction still succeeds, so a facilitator's "settled" (or the transaction's status) isn't proof
+  of payment ([Priors explains](https://www.npmjs.com/package/@priors/x402)). For USDG on Robinhood Chain,
+  Memoria reads the settle transaction's receipt from the Robinhood Chain RPC (`MEMORIA_RPC_URL`, the same
+  as for $MEMORIA, waiting up to 10 seconds for it) and adds credits only if it has USDG's
+  `AuthorizationUsed` for that payment followed by a `Transfer` of the full price to `MEMORIA_X402_PAY_TO`.
+  Otherwise the answer is a 402 saying the payment moved nothing (`settlement_moved_nothing`), and no
+  credits are added. If the receipt can't be read in time, no credits are added either: the payment is kept
+  as unsettled with its transaction, and the buyer gets a payment reference to have it checked and added by
+  hand. USDC on Base works exactly as before.
 - **Spam protection:** the endpoint counts toward the per-address limit (`MEMORIA_IP_LIMIT`).
 
 ## Saving is instant; processing happens in the background
