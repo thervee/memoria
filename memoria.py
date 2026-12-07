@@ -472,6 +472,165 @@ def _check_source(source) -> str | None:
     return source or None
 
 
+# ---------- the secret guard ----------
+# Saves and updates refuse text that holds a private key, seed phrase or API key. With
+# MEMORIA_SECRET_GUARD=warn they save it instead, with the secret replaced by [REDACTED].
+# The rules match memoria-agent's src/scrub.js. Transaction hashes and wallet addresses
+# (0x + 40 hex) are allowed. A secret's value is never put in a message or a log: only the
+# rule that found it and where it starts.
+
+REDACTED = "[REDACTED]"
+_B58 = "1-9A-HJ-NP-Za-km-z"  # base58: no 0, O, I or l
+_BYTE = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
+
+# (name, pattern, group): the group is the part that is the secret (0: the whole match).
+_SECRET_RULES = [
+    ("PEM private key", re.compile(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----"), 0),
+    ("Memoria key", re.compile(r"\bmem_[A-Za-z0-9][A-Za-z0-9_-]{14,}"), 0),
+    ("Anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{10,}"), 0),
+    ("sk- API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), 0),
+    ("Stripe key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"), 0),
+    # (a token with a digit in it, so "Bearer authentication" is still fine to write)
+    ("Bearer token", re.compile(r"\bBearer\s+((?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,})", re.I), 1),
+    ("AWS access key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), 0),
+    ("AWS secret key", re.compile(r"aws_secret_access_key\s*[=:]\s*[\"']?([A-Za-z0-9/+=]{40})", re.I), 1),
+    ("GitHub token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), 0),
+    ("GitHub token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), 0),
+    ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}"), 0),
+    ("Slack token", re.compile(r"\bxox[abposre]-[A-Za-z0-9-]{10,}"), 0),
+    ("Slack webhook", re.compile(r"https://hooks\.slack\.com/services/[A-Za-z0-9/_-]+"), 0),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}"), 0),
+    ("Google OAuth token", re.compile(r"\bya29\.[0-9A-Za-z_-]{20,}"), 0),
+    ("Google client secret", re.compile(r"\bGOCSPX-[0-9A-Za-z_-]{20,}"), 0),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), 0),
+    # (a value with a digit or symbol in it, so "password: required" is still fine to write)
+    ("password or API key", re.compile(
+        r"\b(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|password|passwd)"
+        r"\s*[=:]\s*[\"']?((?=[^\s\"',;]*[^A-Za-z\s\"',;])[^\s\"',;]{8,})", re.I), 1),
+    ("Solana private key", re.compile(rf"\[\s*(?:{_BYTE}\s*,\s*){{63}}{_BYTE}\s*\]"), 0),
+    ("Solana private key", re.compile(rf"(?<![{_B58}])[{_B58}]{{86,90}}(?![{_B58}])"), 0),
+    ("Bitcoin WIF private key", re.compile(
+        rf"(?<![{_B58}])(?:5[{_B58}]{{50}}|[KL][{_B58}]{{51}})(?![{_B58}])"), 0),
+    ("Resend key", re.compile(r"\bre_[A-Za-z0-9_-]{20,}"), 0),
+]
+# EVM private keys: 0x + 64 hex, or 64 hex on their own (never 40-hex addresses)...
+_HEX64 = re.compile(r"(?<![0-9A-Za-z_])(?:0x)?[0-9a-fA-F]{64}(?![0-9A-Za-z_])")
+# ...except transaction hashes: tx, txn, hash or transaction within the 5 words before it.
+_TX_WORD = re.compile(r"^(?:tx|txn|txs|txns|hash|hashes|transaction|transactions)$", re.I)
+_WORD_PART = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")  # "tx_hash", "txHash": tx + hash
+# A name with key/secret/seed/mnemonic/private in it, set to 32+ random-looking characters.
+_NAMED = re.compile(r"\b[A-Za-z0-9_.-]*(?:key|secret|seed|mnemonic|private)[A-Za-z0-9_.-]*"
+                    r"[\"']?\s*[=:]\s*[\"']?([^\s\"',;]{32,})", re.I)
+_SEED_WORD = re.compile(r"^[^A-Za-z]*([a-z]+)[^A-Za-z]*$")
+SEED_MIN_WORDS = 12
+_bip39 = None
+
+
+def _bip39_words() -> frozenset:
+    """The BIP-39 English word list (2048 words), as shipped with eth-account."""
+    global _bip39
+    if _bip39 is None:
+        from importlib.resources import files
+        text = (files("eth_account") / "hdaccount" / "wordlist" / "english.txt").read_text("utf-8")
+        _bip39 = frozenset(w.strip() for w in text.splitlines() if w.strip())
+    return _bip39
+
+
+def _is_transaction_hash(text: str, start: int) -> bool:
+    words = text[:start].split()[-5:]
+    return any(_TX_WORD.match(part) for w in words for part in _WORD_PART.findall(w))
+
+
+def _looks_random(value: str) -> bool:
+    if re.match(r"https?://", value, re.I):
+        return False
+    kinds = sum(bool(re.search(p, value)) for p in ("[a-z]", "[A-Z]", "[0-9]"))
+    return kinds >= 2 and len(set(value)) >= 12
+
+
+def _seed_phrases(text: str):
+    """(start, end) of each run of 12+ lowercase BIP-39 words in a row. Punctuation around a
+    word doesn't break a run ("abandon, ability, ... zoo."); any other word does."""
+    words, run = _bip39_words(), []
+    for m in re.finditer(r"\S+", text):
+        w = _SEED_WORD.match(m.group())
+        if w and w.group(1) in words:
+            start = m.start() + m.group().index(w.group(1))
+            run.append((start, start + len(w.group(1))))
+            continue
+        if len(run) >= SEED_MIN_WORDS:
+            yield run[0][0], run[-1][1]
+        run = []
+    if len(run) >= SEED_MIN_WORDS:
+        yield run[0][0], run[-1][1]
+
+
+def find_secrets(text: str, tx_hashes_ok: bool = False) -> list[tuple[str, int, int]]:
+    """Every secret in the text, as (rule name, start, end), in order, not overlapping.
+    tx_hashes_ok: count every 0x + 64 hex as a transaction hash (for the source field)."""
+    if not isinstance(text, str) or not text:
+        return []
+    found = [(name, m.start(group), m.end(group))
+             for name, pattern, group in _SECRET_RULES for m in pattern.finditer(text)]
+    for m in _HEX64.finditer(text):
+        if not ((tx_hashes_ok and m.group().startswith("0x"))
+                or _is_transaction_hash(text, m.start())):
+            found.append(("EVM private key", m.start(), m.end()))
+    found += [("secret value", m.start(1), m.end(1))
+              for m in _NAMED.finditer(text) if _looks_random(m.group(1))]
+    found += [("seed phrase", start, end) for start, end in _seed_phrases(text)]
+    spans = []
+    for name, start, end in sorted(found, key=lambda f: (f[1], -f[2])):
+        if spans and start < spans[-1][2]:  # inside (or overlapping) one already found
+            spans[-1] = (spans[-1][0], spans[-1][1], max(end, spans[-1][2]))
+        else:
+            spans.append((name, start, end))
+    return spans
+
+
+def secret_guard_mode() -> str:
+    """MEMORIA_SECRET_GUARD: "refuse" (the default) or "warn". Anything else means refuse."""
+    mode = os.environ.get("MEMORIA_SECRET_GUARD", "").strip().lower()
+    return "warn" if mode == "warn" else "refuse"
+
+
+def _secret_message(name: str, field: str, start: int) -> str:
+    return f"{field} holds what looks like a secret ({name}, at character {start + 1:,})"
+
+
+def check_secrets(fields: dict) -> None:
+    """Refuse (MemoriaError) if any field holds a secret, naming the rule and where it
+    starts, never the value. fields: {field name: text}."""
+    for field, text in fields.items():
+        spans = find_secrets(text, tx_hashes_ok=field == "source")
+        if spans:
+            name, start, _ = spans[0]
+            raise MemoriaError(
+                _secret_message(name, field, start) + ", so nothing was saved. Remove it and "
+                "try again: never save private keys, seed phrases, API keys or passwords.")
+
+
+def _guard_secrets(fields: dict) -> tuple[dict, str | None]:
+    """Apply MEMORIA_SECRET_GUARD to the fields of a save or update. Refuse mode raises
+    MemoriaError; warn mode returns the fields with each secret replaced by [REDACTED],
+    plus a warning for the agent (None if there was nothing to redact)."""
+    if secret_guard_mode() == "refuse":
+        check_secrets(fields)
+        return fields, None
+    found, out = [], dict(fields)
+    for field, text in fields.items():
+        spans = find_secrets(text, tx_hashes_ok=field == "source")
+        for _, start, end in reversed(spans):
+            text = text[:start] + REDACTED + text[end:]
+        if spans:
+            out[field] = text
+            found.append(_secret_message(spans[0][0], field, spans[0][1]))
+    if not found:
+        return fields, None
+    return out, ("; ".join(found) + f". It was saved with each secret replaced by {REDACTED}. "
+                 "Never save private keys, seed phrases, API keys or passwords.")
+
+
 SIGNED_FIELDS = ("id", "agent_id", "created_at", "topic", "confidence", "note", "reason",
                  "updated_at", "updated_by")
 
@@ -616,16 +775,19 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
     source = _check_source(source)
     valid_until = _check_valid_until(valid_until)
     project = _check_project(project)  # (left out: "default")
+    fields, secret_warning = _guard_secrets({  # (before signing, and before any write)
+        "note": _require(note, "note"), "reason": _require(reason, "reason"),
+        "topic": _require(topic, "topic"), "source": source})
     mem = {
         "id": _new_memory_id(),
         "account": account,
         "agent_id": agent_id,
         "created_at": _now(),
-        "topic": _require(topic, "topic"),
+        "topic": _require(fields["topic"], "topic"),  # (still short enough once redacted)
         "confidence": _check_confidence(confidence),
-        "note": _require(note, "note"),
-        "reason": _require(reason, "reason"),
-        "source": source,
+        "note": _require(fields["note"], "note"),
+        "reason": _require(fields["reason"], "reason"),
+        "source": _check_source(fields["source"]),
         **({"valid_until": valid_until} if valid_until else {}),
         "project": project,
         "history": [],
@@ -650,7 +812,10 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
     await _locked(in_database)
     _log(who, "save", memory_id=mem["id"], topic=mem["topic"])
     _kick()
-    return _public(mem)
+    out = _public(mem)
+    if secret_warning:
+        out["secret_warning"] = secret_warning
+    return out
 
 
 async def find_memory(agent_id: str, query: str, topic: str | None = None,
@@ -1083,6 +1248,12 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
         confidence = _check_confidence(confidence)
     valid_until = _check_valid_until(valid_until)  # (left out: the end date stays as it is)
     project = None if project is None else _check_project(project)  # (left out: kept)
+    fields, secret_warning = _guard_secrets(
+        {"new_note": new_note, "reason": reason, **({"topic": topic} if topic else {})})
+    new_note = _require(fields["new_note"], "new_note")
+    reason = _require(fields["reason"], "reason")
+    if topic:
+        topic = _require(fields["topic"], "topic")
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         mem = db.get_memory(memory_id)
@@ -1128,6 +1299,8 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
     _kick()
     out = _public(mem)
     out["previous_note"] = mem["history"][-1]["note"]
+    if secret_warning:
+        out["secret_warning"] = secret_warning
     return out
 
 

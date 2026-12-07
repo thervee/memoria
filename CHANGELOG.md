@@ -4,6 +4,8 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+- Secret guard: save_memory and update_memory refuse a note, reason, topic or source that holds a private key (EVM, Solana, Bitcoin WIF), a BIP-39 seed phrase, or an API key (Memoria, Resend and other common shapes), using the same rules as the memoria-agent plugin. The refusal names the rule and the character position, never the value, and uses no credit. Transaction hashes and wallet addresses still save. Set MEMORIA_SECRET_GUARD=warn to save instead with each secret replaced by [REDACTED] and a secret_warning in the result.
+
 ## v0.4.1 (2026-12-05): memory viewer
 
 - Memory viewer: a private, read-only page at /viewer where you paste an agent API key and browse the memories that key may read (its own and ones shared with it), with word search and filters. Free to browse; MCP listing still costs 1 action.

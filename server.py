@@ -330,6 +330,7 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
     agent_id, account = _writer(ctx)
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
     await _run(_project_ok(project))          # and so is a bad project
+    await _run(_secrets_ok(note=note, reason=reason, topic=topic, source=source))  # and secrets
     return await _charged(account, agent_id, "save_memory", lambda: memoria.save_memory(
         agent_id, note, reason, topic, confidence, visibility, shared_with, account=account,
         source=source, valid_until=valid_until, project=project))
@@ -341,6 +342,13 @@ async def _valid_until_ok(valid_until):
 
 async def _project_ok(project):
     memoria._project_filter(project)
+
+
+async def _secrets_ok(**fields):
+    """With MEMORIA_SECRET_GUARD=refuse (the default), refuse text holding a secret before
+    any charge. (In warn mode the save goes ahead, with the secret redacted.)"""
+    if memoria.secret_guard_mode() == "refuse":
+        memoria.check_secrets({k: v.strip() for k, v in fields.items() if isinstance(v, str)})
 
 
 @mcp.tool()
@@ -519,6 +527,7 @@ async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context
     agent_id, account = _writer(ctx)
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
     await _run(_project_ok(project))          # and so is a bad project
+    await _run(_secrets_ok(new_note=new_note, reason=reason, topic=topic))  # and secrets
     return await _charged(account, agent_id, "update_memory", lambda: memoria.update_memory(
         agent_id, memory_id, new_note, reason, confidence, topic, account=account,
         valid_until=valid_until, project=project))
