@@ -19,6 +19,7 @@ from x402.schemas import SettleResponse, SupportedKind, SupportedResponse, Verif
 import accounts
 import billing
 import db
+import identity
 import server
 import x402pay
 
@@ -303,9 +304,20 @@ def test_a_network_the_facilitator_doesnt_handle_is_left_out_with_a_warning(both
 
 def test_unknown_network_names_are_left_out_and_the_default_is_base_sepolia(x402, monkeypatch):
     monkeypatch.setenv("MEMORIA_X402_NETWORKS", "mars, eip155:4663")
-    assert [n["network"] for n in x402pay.config()["networks"]] == ["robinhood"]
+    assert x402pay.settings()["networks"] == ["robinhood"]
     monkeypatch.setenv("MEMORIA_X402_NETWORKS", "nowhere")
-    assert [n["network"] for n in x402pay.config()["networks"]] == ["base-sepolia"]
+    assert x402pay.settings()["networks"] == ["base-sepolia"]
+
+
+def test_config_lists_only_the_networks_the_facilitator_takes_like_the_402(both):
+    both.networks = [ROBINHOOD]  # this facilitator takes Robinhood Chain, not Base
+    web = client()
+    listed = [n["network_id"] for n in web.get("/x402/config").json()["networks"]]
+    offered = [a["network"] for a in ask(web, 5).json()["accepts"]]
+    assert listed == offered == [ROBINHOOD]
+    both.networks = [NETWORK, ROBINHOOD]
+    x402pay._servers.clear()  # (a new setup asks the facilitator again)
+    assert [n["network"] for n in web.get("/x402/config").json()["networks"]] ==         ["base-sepolia", "robinhood"]
 
 
 # ---------- failed or unsettled payments add nothing ----------
@@ -347,6 +359,66 @@ def test_unreadable_payments_are_refused(x402):
     assert r.status_code == 402 and "couldn't be read" in r.json()["error"]
 
 
+# ---------- when something fails after the payment was settled ----------
+
+def test_a_failure_after_settling_keeps_the_payment_for_crediting_by_hand(x402, devs,
+                                                                           monkeypatch):
+    def broken(*args):
+        raise RuntimeError("disk full")
+    working = x402pay._add_credits
+    monkeypatch.setattr(x402pay, "_add_credits", broken)
+    r, payment = pay(client(), 5, Account.create(), key=devs["acme/trader"])
+    assert r.status_code == 502  # a clear answer, never a bare 500
+    data = r.json()
+    assert data["transaction"] == x402.settled[0]
+    assert "credited" not in data and "by hand" in data["message"]
+    (row,) = db.query("SELECT payment_key, status, tx_hash FROM x402_payments")
+    assert row["status"] == "unsettled" and row["tx_hash"] == x402.settled[0]
+    assert row["payment_key"].startswith(data["payment_reference"])
+    assert data["payment_reference"] in data["message"]
+    assert actions("acme") == 0
+    # The same payment can't be used again (it was paid once).
+    monkeypatch.setattr(x402pay, "_add_credits", working)
+    again = client().post("/x402/credits?credits=5", headers={
+        "payment-signature": payment, "authorization": f"Bearer {devs['acme/trader']}"})
+    assert again.status_code == 409 and len(x402.settled) == 1
+
+
+def test_a_failure_making_the_new_account_leaves_no_half_made_account(x402, monkeypatch):
+    def broken(*args):
+        raise identity.IdentityError("can't write the key file")
+    monkeypatch.setattr(identity, "register_agent", broken)
+    r, _ = pay(client(), 5, Account.create())
+    assert r.status_code == 502 and "payment_reference" in r.json()
+    assert db.query("SELECT * FROM accounts WHERE id LIKE 'x402-%'") == []
+    assert db.query("SELECT status FROM x402_payments")[0]["status"] == "unsettled"
+
+
+def test_the_account_its_key_and_the_wallet_link_are_made_all_together(x402):
+    # A database failure on the last of the three (the wallet link) undoes the other two.
+    db.execute("CREATE TRIGGER no_wallets BEFORE INSERT ON wallets "
+               "BEGIN SELECT RAISE(ABORT, 'no wallets today'); END")
+    r, _ = pay(client(), 5, Account.create())
+    assert r.status_code == 502
+    assert db.query("SELECT * FROM accounts WHERE id LIKE 'x402-%'") == []
+    assert db.query("SELECT * FROM api_keys WHERE account LIKE 'x402-%'") == []
+    assert db.query("SELECT * FROM wallets") == []
+    db.execute("DROP TRIGGER no_wallets")
+    # With the database working again, the same wallet's next payment makes it whole.
+    r, _ = pay(client(), 5, Account.create())
+    assert r.status_code == 200 and r.json()["api_key"].startswith("mem_")
+
+
+def test_a_failure_after_the_credits_were_added_says_so(x402, devs, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("balance unavailable")
+    monkeypatch.setattr(billing, "balance", broken)
+    r, _ = pay(client(), 5, Account.create(), key=devs["acme/trader"])
+    assert r.status_code == 502 and "were added" in r.json()["message"]
+    assert db.query("SELECT status FROM x402_payments")[0]["status"] == "settled"
+    assert actions("acme") == 10  # added once, not taken away or added again
+
+
 # ---------- off ----------
 
 def test_everything_is_off_when_memoria_x402_is_off(x402, monkeypatch):
@@ -359,6 +431,22 @@ def test_everything_is_off_when_memoria_x402_is_off(x402, monkeypatch):
     data = web.get("/x402/config").json()
     assert data["x402"] is False and data["pay_to"] is None
     assert x402.verified == [] and x402.settled == []
+
+
+def test_on_without_memoria_secret_key_stays_off_with_a_clear_message(x402, monkeypatch,
+                                                                       capsys):
+    monkeypatch.setattr(x402pay, "_warned", set())
+    monkeypatch.delenv("MEMORIA_SECRET_KEY")
+    web = client()
+    assert ask(web, 5).status_code == 404
+    data = web.get("/x402/config").json()
+    assert data["x402"] is False and data["networks"] == []
+    log = capsys.readouterr().err
+    assert "MEMORIA_X402 is on, but MEMORIA_SECRET_KEY is missing" in log
+    assert "x402 stays OFF" in log
+    assert x402.verified == [] and x402.settled == []
+    monkeypatch.setenv("MEMORIA_SECRET_KEY", "not a real secret")  # not a valid one either
+    assert ask(web, 5).status_code == 404
 
 
 def test_on_without_a_valid_pay_to_address_stays_off(x402, monkeypatch):

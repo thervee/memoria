@@ -749,6 +749,7 @@ def build_app():
                             print(f"Memoria demo key not set up: {e}", file=sys.stderr)
                     memoria.start_background_work()
                     backup.start()  # daily backups of memory_store
+                    x402pay.enabled()  # (logs why, if x402 is on but can't start)
                     memoria.log_memory("after startup")
                 return message
             return await agents_app(scope, receive_and_resume, send)

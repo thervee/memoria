@@ -30,7 +30,9 @@ The server only checks payments through the facilitator. It never holds, asks fo
 a private key or seed phrase: the agent's own x402 client signs the payment.
 
 Settings (environment variables):
-  MEMORIA_X402                   "off" (default) or "on"
+  MEMORIA_X402                   "off" (default) or "on". x402 also stays off (with a message
+                                 in the log) without a valid MEMORIA_SECRET_KEY, which new
+                                 accounts' agent keys are locked with
   MEMORIA_X402_NETWORKS          the networks to take payments on, separated by commas:
                                  base-sepolia (USDC, the test network; the default), base
                                  (USDC) and robinhood (USDG on Robinhood Chain, eip155:4663).
@@ -48,6 +50,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -65,6 +68,7 @@ from x402.mechanisms.evm.exact import ExactEvmServerScheme
 import accounts
 import billing
 import db
+import identity
 import limits
 import signup
 
@@ -144,18 +148,34 @@ def enabled() -> bool:
         _warn("MEMORIA_X402 is on, but MEMORIA_X402_PAY_TO isn't a valid wallet address "
               "(0x and 40 hex characters), so x402 stays OFF.")
         return False
+    try:  # (a wallet's new account gets an agent key, locked with the server secret)
+        identity._server_secret()
+    except identity.IdentityError:
+        _warn("MEMORIA_X402 is on, but MEMORIA_SECRET_KEY is missing or isn't a valid secret, "
+              "so x402 stays OFF: new accounts' agent keys couldn't be made. Make one with "
+              "'manage_accounts.py make-secret' and set it, then restart Memoria.")
+        return False
     return True
 
 
-def config() -> dict:
+async def config() -> dict:
+    """GET /x402/config. The networks are only those the facilitator takes, as in the 402
+    answer (none while x402 is off, or while the facilitator can't be reached)."""
     s = settings()
     on = enabled()
     networks = []
-    for name in s["networks"]:
-        network_id = NETWORKS[name][0]
-        token = token_of(network_id)
-        networks.append({"network": name, "network_id": network_id, "token": token["symbol"],
-                         "token_address": token["asset"]})
+    if on:
+        try:
+            server = await asyncio.to_thread(_resource_server, s)
+            names = _available(server, s)
+        except Exception as e:
+            _warn(f"the facilitator isn't ready: {type(e).__name__}")
+            names = []
+        for name in names:
+            network_id = NETWORKS[name][0]
+            token = token_of(network_id)
+            networks.append({"network": name, "network_id": network_id,
+                             "token": token["symbol"], "token_address": token["asset"]})
     return {
         "x402": on,
         "networks": networks,
@@ -191,20 +211,32 @@ def _resource_server(s: dict) -> x402ResourceServer:
         return _servers[key]
 
 
-def _requirements(server, s: dict, credits: int) -> list:
-    """One payment option per network, all for the same price and to the same address.
-    A network the facilitator doesn't handle is left out (with a warning in the log)."""
+def _options(server, s: dict, credits: int) -> list[tuple[str, list]]:
+    """(network name, its payment requirements) for each network the facilitator takes.
+    A network it doesn't handle is left out (with a warning in the log)."""
     price = f"${format((s['usd_per_credit'] * credits).normalize(), 'f')}"
     options = []
     for name in s["networks"]:
         network_id = NETWORKS[name][0]
         try:
-            options += server.build_payment_requirements(ResourceConfig(
+            options.append((name, server.build_payment_requirements(ResourceConfig(
                 scheme="exact", pay_to=s["pay_to"], price=price, network=network_id,
-                max_timeout_seconds=300))
+                max_timeout_seconds=300))))
         except Exception as e:
             _warn(f"the facilitator doesn't take payments on {name} ({network_id}): "
                   f"{type(e).__name__}. It's left out; the other networks keep working.")
+    return options
+
+
+def _available(server, s: dict) -> list[str]:
+    """The networks the facilitator takes, in MEMORIA_X402_NETWORKS order."""
+    return [name for name, _ in _options(server, s, MIN_CREDITS)]
+
+
+def _requirements(server, s: dict, credits: int) -> list:
+    """One payment option per network the facilitator takes, all for the same price and to
+    the same address."""
+    options = [req for _, reqs in _options(server, s, credits) for req in reqs]
     if not options:
         raise X402Error("the facilitator takes none of the networks in MEMORIA_X402_NETWORKS")
     return options
@@ -244,11 +276,15 @@ def _release(payment_key: str) -> None:
                (payment_key,))
 
 
-def _mark_unsettled(payment_key: str) -> None:
-    """Settling failed in a way that doesn't say whether the money moved: keep the payment
-    (so it can't be used again) for the host to check by hand."""
-    db.execute("UPDATE x402_payments SET status = 'unsettled' WHERE payment_key = ? "
-               "AND status = 'pending'", (payment_key,))
+def _mark_unsettled(payment_key: str, tx: str | None = None) -> str | None:
+    """Settling failed in a way that doesn't say whether the money moved, or something failed
+    after it was settled: keep the payment (so it can't be used again), with its settle
+    transaction when there is one, for the host to credit by hand. Returns its status now
+    ("settled" if its credits were already added)."""
+    db.execute("UPDATE x402_payments SET status = 'unsettled', tx_hash = coalesce(?, tx_hash) "
+               "WHERE payment_key = ? AND status = 'pending'", (tx, payment_key))
+    rows = db.query("SELECT status FROM x402_payments WHERE payment_key = ?", (payment_key,))
+    return rows[0]["status"] if rows else None
 
 
 _wallet_lock = threading.Lock()  # one new account per wallet, even for two payments at once
@@ -264,17 +300,31 @@ def _new_account_name(wallet: str) -> str:
 
 def _account_for_wallet(wallet: str) -> tuple[str, str, str | None]:
     """(account, agent, new API key or None) for a payment without an API key: the account
-    tied to this wallet, or a new one tied to it (its key is returned once)."""
+    tied to this wallet, or a new one tied to it (its key is returned once).
+
+    A new account, its API key and the wallet link are written in ONE database transaction,
+    so a failure never leaves an account without its key or wallet. The agent's signing key
+    (a file) is made first; if the rest then fails, the next try reuses it."""
+    agent = NEW_ACCOUNT_AGENT
     with _wallet_lock:
         rows = db.query("SELECT account, agent FROM wallets WHERE address = ?", (wallet,))
         if rows:
             return rows[0]["account"], rows[0]["agent"], None
         account = _new_account_name(wallet)
-        accounts.create_account(account, name="x402 wallet " + wallet)
-        key = accounts.create_key(account, NEW_ACCOUNT_AGENT)
-        db.execute("INSERT INTO wallets (address, account, agent, linked_at) VALUES (?, ?, ?, ?)",
-                   (wallet, account, NEW_ACCOUNT_AGENT, billing._now()))
-        return account, NEW_ACCOUNT_AGENT, key
+        who = identity.principal(account, agent)
+        if identity.public_key_of(who) is None:
+            identity.register_agent(who)
+        key_id, secret = secrets.token_hex(6), secrets.token_urlsafe(32)
+        now = billing._now()
+        with db.transaction() as conn:
+            conn.execute("INSERT INTO accounts (id, name, email, created_at) VALUES (?, ?, '', ?)",
+                         (account, f"x402 wallet {wallet}", now))
+            conn.execute("INSERT INTO api_keys (key_id, account, agent, hash, created_at) "
+                         "VALUES (?, ?, ?, ?, ?)", (key_id, account, agent,
+                                                    accounts._hash(secret), now))
+            conn.execute("INSERT INTO wallets (address, account, agent, linked_at) "
+                         "VALUES (?, ?, ?, ?)", (wallet, account, agent, now))
+        return account, agent, f"{accounts.KEY_PREFIX}{key_id}_{secret}"
 
 
 def _add_credits(payment_key: str, account: str, agent: str, wallet: str, amount: str,
@@ -393,6 +443,36 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
                                       "or added: " + (settled.error_reason or "unknown reason")
                                       + ".")
     tx = settled.transaction.lower()
+    try:
+        return await _credit(settled, matched, key, credits, account, agent, wallet, network,
+                             token, tx)
+    except Exception as e:
+        # The payment was settled, but crediting it failed: keep it (with its transaction) for
+        # the host to credit by hand, and give the buyer the reference. Never a bare 500.
+        try:
+            status = await asyncio.to_thread(_mark_unsettled, key, tx)
+        except Exception:
+            status = None
+        print(f"Memoria x402: a settled payment wasn't fully credited ({type(e).__name__}); "
+              f"payment reference {key[:16]}, transaction {tx}, status {status}.",
+              file=sys.stderr, flush=True)
+        if status == "settled":
+            message = (f"The payment was settled and its {credits} credits were added, but the "
+                       "answer couldn't be finished. If you expected a new API key and didn't "
+                       "get one, contact Memoria with payment reference "
+                       f"{key[:16]} (transaction {tx}).")
+        else:
+            message = ("The payment was settled, but its credits couldn't be added just now. "
+                       "Contact Memoria with payment reference "
+                       f"{key[:16]} (transaction {tx}) to have them added by hand.")
+        return 502, {**signup._error(message), "payment_reference": key[:16],
+                     "transaction": tx}, []
+
+
+async def _credit(settled, matched, key, credits, account, agent, wallet, network, token,
+                  tx) -> tuple[int, dict, list]:
+    """Everything after the facilitator settled a payment: the account, the credits, the
+    answer. Any failure here is handled by buy()."""
     amount = str(settled.amount or matched.amount)
     _, paid = _token_amount(amount, matched.network, matched.asset)
     new_key = None
@@ -446,7 +526,7 @@ async def app(scope, receive, send) -> None:
     if path == "/x402/config":
         if method != "GET":
             return await answer(send, 405, error("Use GET."), cors)
-        return await answer(send, 200, config(), cors)
+        return await answer(send, 200, await config(), cors)
     if not enabled():
         return await answer(send, 404, error("x402 payments are off."), cors)
     if method != "POST":
