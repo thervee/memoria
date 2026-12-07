@@ -5,11 +5,11 @@ without signing up:
 
   POST /x402/credits?credits=N   (N: any whole number from 1 up, in one purchase)
       With no payment it answers 402 Payment Required with the x402 price, with one option
-      per network in MEMORIA_X402_NETWORKS that the facilitator handles (the
+      per network in MEMORIA_X402_NETWORKS that its facilitator handles (the
       PAYMENT-REQUIRED header, and the same as JSON in the body). The agent's x402 client
       picks one, signs a payment for that price and sends the request again with it (the
-      PAYMENT-SIGNATURE header). Memoria has the facilitator verify the payment, then
-      settle it on chain, and only then adds N credits (N x MEMORIA_ACTIONS_PER_CREDIT
+      PAYMENT-SIGNATURE header). Memoria has the facilitator for that payment's network
+      verify the payment, then settle it on chain, and only then adds N credits (N x MEMORIA_ACTIONS_PER_CREDIT
       actions, like $MEMORIA credits).
       - With a Memoria API key ("Authorization: Bearer mem_..."), the credits go to that
         key's account.
@@ -17,8 +17,8 @@ without signing up:
         none gets a new account with one agent ("main"), and its API key is returned ONCE
         in that answer. The same wallet buying again, on any of the networks, tops up that
         same account (no new key).
-  GET /x402/config               whether x402 is on, the networks and tokens, the price and
-                                 the pay-to address
+  GET /x402/config               whether x402 is on, the networks, their tokens and
+                                 facilitators, the price and the pay-to address
 
 Each payment counts only once, even if the same one arrives twice at the same moment: it is
 written down (the x402_payments table refuses a second copy) before it is settled. A payment
@@ -36,14 +36,22 @@ Settings (environment variables):
   MEMORIA_X402_NETWORKS          the networks to take payments on, separated by commas:
                                  base-sepolia (USDC, the test network; the default), base
                                  (USDC) and robinhood (USDG on Robinhood Chain, eip155:4663).
-                                 A network the facilitator doesn't handle is left out, with a
-                                 warning in the log; the others keep working
+                                 A network its facilitator doesn't handle (or that can't be
+                                 reached) is left out, with a warning in the log; the others
+                                 keep working
   MEMORIA_X402_PAY_TO            the wallet that receives the payments, on every network. If
                                  x402 is on but this isn't a valid address, x402 stays off
                                  (with a warning)
   MEMORIA_X402_USD_PER_CREDIT    0.01
   MEMORIA_X402_FACILITATOR_URL   the facilitator (default: the public x402.org one, which
-                                 handles the test network)
+                                 handles the test network), for every network not given its
+                                 own in MEMORIA_X402_FACILITATORS
+  MEMORIA_X402_FACILITATORS      optional: a facilitator per network, as network=url pairs
+                                 separated by commas, e.g.
+                                 base=https://facilitator.payai.network,robinhood=https://facilitator.priors.trade
+                                 Each payment is verified and settled by its own network's
+                                 facilitator. A pair that can't be read is left out, with a
+                                 warning in the log
 """
 import asyncio
 import hashlib
@@ -122,6 +130,29 @@ def _networks() -> list[str]:
     return names or list(DEFAULT_NETWORKS)
 
 
+def _facilitators(networks: list[str], default: str) -> dict[str, str]:
+    """Each network's facilitator: its own from MEMORIA_X402_FACILITATORS (network=url pairs,
+    the network by name or eip155: ID), otherwise MEMORIA_X402_FACILITATOR_URL."""
+    own: dict[str, str] = {}
+    for item in re.split(r"[\s,]+", os.environ.get("MEMORIA_X402_FACILITATORS", "").strip()):
+        if not item:
+            continue
+        name, sep, url = item.partition("=")
+        name = NAMES.get(name.strip().lower(), name.strip().lower())
+        if not sep or name not in NETWORKS:
+            _warn(f"MEMORIA_X402_FACILITATORS: '{item}' isn't network=url for a network Memoria "
+                  f"takes payments on ({', '.join(NETWORKS)}), so it's left out.")
+        elif not re.fullmatch(r"https?://[^\s/]+(/\S*)?", url):
+            _warn(f"MEMORIA_X402_FACILITATORS: the facilitator for {name} isn't a web address "
+                  "(https://...), so it's left out.")
+        elif name in own and own[name] != url:
+            _warn(f"MEMORIA_X402_FACILITATORS: {name} is given twice; using the first, "
+                  f"{own[name]}.")
+        else:
+            own.setdefault(name, url)
+    return {name: own.get(name, default) for name in networks}
+
+
 def token_of(network_id: str) -> dict:
     """The network's stablecoin: {"asset", "symbol", "decimals", ...} (from the x402 package)."""
     return get_default_asset(network_id)
@@ -141,12 +172,15 @@ def settings() -> dict:
         _warn(f"MEMORIA_X402_USD_PER_CREDIT can have at most {TOKEN_DECIMALS} decimals (the "
               f"tokens' smallest unit); using {DEFAULT_USD_PER_CREDIT}.")
         price = DEFAULT_USD_PER_CREDIT
+    networks = _networks()
+    facilitator_url = (os.environ.get("MEMORIA_X402_FACILITATOR_URL", "").strip()
+                       or DEFAULT_FACILITATOR_URL)
     return {
-        "networks": _networks(),
+        "networks": networks,
         "pay_to": os.environ.get("MEMORIA_X402_PAY_TO", "").strip().lower(),
         "usd_per_credit": price,  # (a whole number of the tokens' smallest unit: see below)
-        "facilitator_url": (os.environ.get("MEMORIA_X402_FACILITATOR_URL", "").strip()
-                            or DEFAULT_FACILITATOR_URL),
+        "facilitator_url": facilitator_url,  # (for networks without their own)
+        "facilitators": _facilitators(networks, facilitator_url),  # network name: its URL
     }
 
 
@@ -169,15 +203,16 @@ def enabled() -> bool:
 
 
 async def config() -> dict:
-    """GET /x402/config. The networks are only those the facilitator takes, as in the 402
-    answer (none while x402 is off, or while the facilitator can't be reached)."""
+    """GET /x402/config. The networks are only those their facilitators take, as in the 402
+    answer (none while x402 is off; a network whose facilitator can't be reached is left out),
+    each with its facilitator."""
     s = settings()
     on = enabled()
     networks = []
     if on:
         try:
-            server = await asyncio.to_thread(_resource_server, s)
-            names = _available(server, s)
+            servers = await asyncio.to_thread(_resource_servers, s)
+            names = _available(servers, s)
         except Exception as e:
             _warn(f"the facilitator isn't ready: {type(e).__name__}")
             names = []
@@ -185,7 +220,8 @@ async def config() -> dict:
             network_id = NETWORKS[name][0]
             token = token_of(network_id)
             networks.append({"network": name, "network_id": network_id,
-                             "token": token["symbol"], "token_address": token["asset"]})
+                             "token": token["symbol"], "token_address": token["asset"],
+                             "facilitator": s["facilitators"][name]})
     return {
         "x402": on,
         "networks": networks,
@@ -207,18 +243,38 @@ _servers: dict = {}
 _servers_lock = threading.Lock()
 
 
-def _resource_server(s: dict) -> x402ResourceServer:
-    """The x402 resource server for these settings, set up once (it asks the facilitator
-    which networks it handles, so this runs in a worker thread)."""
-    key = (s["facilitator_url"], tuple(s["networks"]))
+def _resource_server(url: str, names: list[str]) -> x402ResourceServer:
+    """The x402 resource server for one facilitator and the networks it's used for, set up
+    once (it asks the facilitator which networks it handles, so this runs in a worker
+    thread)."""
+    key = (url, tuple(names))
     with _servers_lock:
         if key not in _servers:
-            server = x402ResourceServer(_facilitator(s["facilitator_url"]))
-            for name in s["networks"]:
+            server = x402ResourceServer(_facilitator(url))
+            for name in names:
                 server.register(NETWORKS[name][0], ExactEvmServerScheme())
             server.initialize()
             _servers[key] = server
         return _servers[key]
+
+
+def _resource_servers(s: dict) -> dict:
+    """Each network's x402 resource server: one per facilitator, used only for the networks
+    it's set for, so each payment is verified and settled by its own network's facilitator.
+    A facilitator that can't be reached leaves out only its own networks (with a warning)."""
+    groups: dict[str, list[str]] = {}
+    for name in s["networks"]:
+        groups.setdefault(s["facilitators"][name], []).append(name)
+    servers = {}
+    for url, names in groups.items():
+        try:
+            server = _resource_server(url, names)
+        except Exception as e:
+            _warn(f"the facilitator for {', '.join(names)} isn't ready: {type(e).__name__}. "
+                  "It's left out; the other networks keep working.")
+            continue
+        servers.update({name: server for name in names})
+    return servers
 
 
 def _units(s: dict, credits: int, decimals: int) -> int:
@@ -240,12 +296,16 @@ def too_many(s: dict, credits: int) -> str | None:
     return None
 
 
-def _options(server, s: dict, credits: int) -> list[tuple[str, list]]:
-    """(network name, its payment requirements) for each network the facilitator takes.
-    A network it doesn't handle is left out (with a warning in the log). The price is given
-    in the token's smallest units, worked out exactly by _units."""
+def _options(servers: dict, s: dict, credits: int) -> list[tuple[str, list]]:
+    """(network name, its payment requirements) for each network its facilitator takes.
+    A network it doesn't handle (or whose facilitator isn't ready) is left out (with a warning
+    in the log). The price is given in the token's smallest units, worked out exactly by
+    _units."""
     options = []
     for name in s["networks"]:
+        server = servers.get(name)
+        if server is None:  # (its facilitator isn't ready: warned in _resource_servers)
+            continue
         network_id = NETWORKS[name][0]
         token = token_of(network_id)
         try:
@@ -259,15 +319,15 @@ def _options(server, s: dict, credits: int) -> list[tuple[str, list]]:
     return options
 
 
-def _available(server, s: dict) -> list[str]:
-    """The networks the facilitator takes, in MEMORIA_X402_NETWORKS order."""
-    return [name for name, _ in _options(server, s, MIN_CREDITS)]
+def _available(servers: dict, s: dict) -> list[str]:
+    """The networks their facilitators take, in MEMORIA_X402_NETWORKS order."""
+    return [name for name, _ in _options(servers, s, MIN_CREDITS)]
 
 
-def _requirements(server, s: dict, credits: int) -> list:
-    """One payment option per network the facilitator takes, all for the same price and to
+def _requirements(servers: dict, s: dict, credits: int) -> list:
+    """One payment option per network its facilitator takes, all for the same price and to
     the same address."""
-    options = [req for _, reqs in _options(server, s, credits) for req in reqs]
+    options = [req for _, reqs in _options(servers, s, credits) for req in reqs]
     if not options:
         raise X402Error("the facilitator takes none of the networks in MEMORIA_X402_NETWORKS")
     return options
@@ -431,13 +491,14 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
     """One request to /x402/credits. Returns (HTTP status, JSON answer, extra headers)."""
     s = settings()
     try:
-        server = await asyncio.to_thread(_resource_server, s)
-        requirements = _requirements(server, s, credits)
-    except Exception as e:  # the facilitator can't be reached, or doesn't handle the network
+        servers = await asyncio.to_thread(_resource_servers, s)
+        requirements = _requirements(servers, s, credits)
+    except Exception as e:  # no facilitator can be reached, or none handles its network
         _warn(f"the facilitator isn't ready: {type(e).__name__}")
         return 503, signup._error("Payments can't be taken just now. Try again later."), []
     resource = ResourceInfo(url=url, description=f"{credits} Memoria credits",
                             mime_type="application/json")
+    server = next(iter(servers.values()))  # (builds the 402 answer: the same from any of them)
 
     async def payment_required(message: str | None = None):
         required = await server.create_payment_required_response(
@@ -458,6 +519,7 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
     if matched is None:
         return await payment_required("That payment doesn't match this price: pay what this "
                                       "answer asks for.")
+    server = servers[NAMES[matched.network]]  # its own network's facilitator verifies and settles
     try:
         verified = await server.verify_payment(payload, matched)
     except Exception as e:

@@ -169,7 +169,7 @@ Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can a
   payment it answers
   `402 Payment Required` with the x402 price, listing one option per network (USDC on Base, USDG on
   Robinhood Chain), all paid to the same address; the agent's x402 client picks one, signs it and sends the
-  request again. Memoria has the facilitator verify and settle the payment, and only then adds N credits
+  request again. Memoria has the facilitator for that payment's network verify and settle it, and only then adds N credits
   (each worth `MEMORIA_ACTIONS_PER_CREDIT` actions, like $MEMORIA credits).
 - **Which account:** with a Memoria API key (`Authorization: Bearer mem_...`) the credits go to that key's
   account. Without one they go to the account tied to the paying wallet; a wallet with none gets a new
@@ -181,14 +181,22 @@ Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can a
 - **History:** every x402 payment (wallet, network, token, amount, credits, settle transaction) is in the account's
   payments history (`manage_accounts.py balance <account>`), and in `/purchases/<account>` when the
   account made that public.
-- **Settings:** `GET /x402/config` shows whether it's on, the networks and tokens, the price and the
-  pay-to address. `MEMORIA_X402` (`off` or `on`), `MEMORIA_X402_NETWORKS` (a comma-separated list of
+- **Settings:** `GET /x402/config` shows whether it's on, the networks with their tokens and facilitators,
+  the price and the pay-to address. `MEMORIA_X402` (`off` or `on`), `MEMORIA_X402_NETWORKS` (a comma-separated list of
   `base-sepolia` (USDC, the test network; the default), `base` (USDC) and `robinhood` (USDG on Robinhood
-  Chain, eip155:4663); a network the facilitator doesn't handle is left out, with a warning in the log, and
-  the others keep working), `MEMORIA_X402_PAY_TO` (the wallet that receives the payments on every network;
+  Chain, eip155:4663); a network its facilitator doesn't handle, or whose facilitator can't be reached, is
+  left out, with a warning in the log, and the others keep working), `MEMORIA_X402_PAY_TO` (the wallet that receives the payments on every network;
   without a valid one x402 stays off),
-  `MEMORIA_X402_USD_PER_CREDIT` (default `0.01`; at most 6 decimals, the tokens' smallest unit) and `MEMORIA_X402_FACILITATOR_URL` (default: the public
-  x402.org facilitator, which handles the test network).
+  `MEMORIA_X402_USD_PER_CREDIT` (default `0.01`; at most 6 decimals, the tokens' smallest unit), `MEMORIA_X402_FACILITATOR_URL` (default: the public
+  x402.org facilitator, which handles the test network) and `MEMORIA_X402_FACILITATORS`.
+- **A facilitator per network:** `MEMORIA_X402_FACILITATORS` gives networks their own facilitator, as
+  comma-separated `network=url` pairs, for example
+  `base=https://facilitator.payai.network,robinhood=https://facilitator.priors.trade`. Each payment is
+  verified and settled by its own network's facilitator; a network not in the list uses
+  `MEMORIA_X402_FACILITATOR_URL`. A pair that can't be read (an unknown network, or a url that isn't a web
+  address) is left out with a warning in the log. Priors' facilitator takes x402 version 2
+  "exact" payments on Robinhood Chain (`eip155:4663`) in USDG (`0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`),
+  which is exactly what Memoria asks for there.
 - **Spam protection:** the endpoint counts toward the per-address limit (`MEMORIA_IP_LIMIT`).
 
 ## Saving is instant; processing happens in the background

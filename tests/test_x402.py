@@ -69,7 +69,7 @@ def x402(store, devs, monkeypatch):
     monkeypatch.setenv("MEMORIA_X402", "on")
     monkeypatch.setenv("MEMORIA_X402_PAY_TO", PAY_TO)
     for name in ("MEMORIA_X402_NETWORKS", "MEMORIA_X402_USD_PER_CREDIT",
-                 "MEMORIA_X402_FACILITATOR_URL"):
+                 "MEMORIA_X402_FACILITATOR_URL", "MEMORIA_X402_FACILITATORS"):
         monkeypatch.delenv(name, raising=False)
     fake = FakeFacilitator()
     monkeypatch.setattr(x402pay, "_facilitator", lambda url: fake)
@@ -197,7 +197,8 @@ def test_config_shows_it_is_on_the_network_price_and_pay_to(x402):
     data = r.json()
     assert data["x402"] is True and data["usd_per_credit"] == "0.01"
     assert data["networks"] == [{"network": "base-sepolia", "network_id": NETWORK,
-                                 "token": "USDC", "token_address": USDC_BASE_SEPOLIA}]
+                                 "token": "USDC", "token_address": USDC_BASE_SEPOLIA,
+                                 "facilitator": "https://x402.org/facilitator"}]
     assert data["pay_to"] == PAY_TO
 
 
