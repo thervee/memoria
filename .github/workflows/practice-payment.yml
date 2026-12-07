@@ -1,0 +1,34 @@
+# Rehearses an agent paying for Memoria credits with $MEMORIA, on Stuntman's practice RPC
+# (stuntmanhq.xyz): real Robinhood Chain state, practice money, nothing broadcast and no
+# tokens spent. The build fails if the payment would go wrong: the wrong token, treasury
+# or chain, a failed transfer, or a receipt that claim_payment wouldn't count in full.
+# No secrets needed.
+name: Practice payment
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  practice-payment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pay for 2 credits with practice $MEMORIA
+        uses: stuntmanhq/stuntman@v0
+        with:
+          # Practice $MEMORIA for the wallet, then the agent-side payment (practice_payment.py).
+          run: >-
+            stuntman fund 0xc84b411cae3b86eec20e9699256be7c43b17bd35 20000 &&
+            python3 practice_payment.py --credits 2 --ok-file "$RUNNER_TEMP/memoria-payment-ok"
+          min-takes: "1"
+          max-bad-rate: "0%"
+          max-drawdown: "100%"
+
+      - name: Memoria would count the payment in full
+        run: test -f "$RUNNER_TEMP/memoria-payment-ok"
