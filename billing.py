@@ -401,12 +401,13 @@ def set_public_purchases(account: str, on: bool) -> None:
 
 
 def payments_of(account: str) -> list[dict]:
-    """The account's claimed payments, one entry per transaction, newest first."""
+    """The account's claimed payments, one entry per transaction, newest first: $MEMORIA
+    payments, and USDC payments made over x402 (see x402pay.py), which say "paid_with"."""
     rows = db.query("SELECT tx_hash, min(claimed_at) AS claimed_at, sum(credits) AS credits, "
                     "sum(actions) AS actions, group_concat(amount) AS amounts, "
                     "min(from_address) AS from_address FROM payments WHERE account = ? "
                     "GROUP BY tx_hash ORDER BY claimed_at DESC, tx_hash", (account,))
-    return [{
+    memoria_payments = [{
         "date": r["claimed_at"][:10],
         "claimed_at": r["claimed_at"],
         "tx_hash": r["tx_hash"],
@@ -415,6 +416,12 @@ def payments_of(account: str) -> list[dict]:
         "credits": r["credits"],
         "actions": r["actions"],
     } for r in rows]
+    import x402pay  # (here, not at the top: x402pay uses billing)
+    x402 = x402pay.payments_of(account)
+    if not x402:
+        return memoria_payments
+    return sorted(memoria_payments + x402, key=lambda p: (p["claimed_at"], p["tx_hash"]),
+                  reverse=True)
 
 
 def public_purchases(account: str) -> list[dict] | None:
@@ -423,7 +430,8 @@ def public_purchases(account: str) -> list[dict] | None:
     row = db.query("SELECT public_purchases FROM billing WHERE account = ?", (account,))
     if not row or not row[0]["public_purchases"]:
         return None
-    return [{k: p[k] for k in ("date", "tx_hash", "explorer", "tokens", "credits", "actions")}
+    return [{k: p[k] for k in ("date", "tx_hash", "explorer", "tokens", "paid_with", "usdc",
+                               "credits", "actions") if k in p}
             for p in payments_of(account)]
 
 

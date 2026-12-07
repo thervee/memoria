@@ -128,6 +128,31 @@ Transfers to the treasury from before billing started (`MEMORIA_CLAIM_START_BLOC
 block 121276863, that of the first payment) can never be claimed. People who paid but didn't get credits can use
 "Claim a past payment" on the pay page.
 
+## Paying with USDC over x402
+Any agent with a USDC wallet can also buy actions over [x402](https://x402.org), without signing up
+(see `x402pay.py`). It is **off** until `MEMORIA_X402=on`, and it doesn't change $MEMORIA billing.
+
+- **Buy:** `POST /x402/credits?credits=N` (N from 1 to 1000). With no payment it answers
+  `402 Payment Required` with the x402 price; the agent's x402 client signs a USDC payment and sends the
+  request again. Memoria has the facilitator verify and settle the payment, and only then adds N credits
+  (each worth `MEMORIA_ACTIONS_PER_CREDIT` actions, like $MEMORIA credits).
+- **Which account:** with a Memoria API key (`Authorization: Bearer mem_...`) the credits go to that key's
+  account. Without one they go to the account tied to the paying wallet; a wallet with none gets a new
+  account (`x402-` and the start of the address) with one agent, `main`, and its API key is returned
+  **once**. The same wallet buying again tops up that same account and gets no new key.
+- **Safe:** each payment counts only once, even if it arrives twice at the same moment. A payment the
+  facilitator refuses or can't settle adds nothing. The server only checks payments through the
+  facilitator: it never holds, asks for or stores a private key or seed phrase.
+- **History:** every x402 payment (wallet, USDC amount, credits, settle transaction) is in the account's
+  payments history (`manage_accounts.py balance <account>`), and in `/purchases/<account>` when the
+  account made that public.
+- **Settings:** `GET /x402/config` shows whether it's on, the network, the price and the pay-to address.
+  `MEMORIA_X402` (`off` or `on`), `MEMORIA_X402_NETWORK` (`base-sepolia`, the test network, by default; or
+  `base`), `MEMORIA_X402_PAY_TO` (the wallet that receives the USDC; without a valid one x402 stays off),
+  `MEMORIA_X402_USD_PER_CREDIT` (default `0.01`) and `MEMORIA_X402_FACILITATOR_URL` (default: the public
+  x402.org facilitator, which handles the test network).
+- **Spam protection:** the endpoint counts toward the per-address limit (`MEMORIA_IP_LIMIT`).
+
 ## Saving is instant; processing happens in the background
 Saving, updating and deleting answer straight away. The slow part (Gemini reading the memory and
 Cognee adding it to its knowledge graph, which can take minutes on the free tier) is done afterwards by
@@ -248,6 +273,7 @@ protect against someone who already controls Memoria and your Windows account on
 | `memoria.py` | The memory engine (save / find / update) and the background worker |
 | `db.py` | Memoria's database: where memories, agents and accounts are kept |
 | `billing.py` | Paying with $MEMORIA: balances, wallet linking, claiming payments, the pay page's endpoints |
+| `x402pay.py` | Buying credits with USDC over x402 (`/x402/credits`, `/x402/config`), off unless `MEMORIA_X402=on` |
 | `paths.py` | Where data is kept (`MEMORIA_DATA_DIR`) and whether Memoria runs online (`MEMORIA_ONLINE`) |
 | `Dockerfile` / `.dockerignore` / `.railway/railway.ts` | Everything Railway needs to build and run Memoria |
 | `requirements.txt` | Every package Memoria needs, with exact versions |

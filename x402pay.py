@@ -1,0 +1,434 @@
+"""Buying Memoria actions with USDC over x402. OFF unless MEMORIA_X402=on.
+
+Any agent with a USDC wallet can buy credits without signing up:
+
+  POST /x402/credits?credits=N   (N from 1 to 1000)
+      With no payment it answers 402 Payment Required with the x402 price (the
+      PAYMENT-REQUIRED header, and the same as JSON in the body). The agent's x402 client
+      signs a USDC payment for that price and sends the request again with it (the
+      PAYMENT-SIGNATURE header). Memoria has the facilitator verify the payment, then
+      settle it on chain, and only then adds N credits (N x MEMORIA_ACTIONS_PER_CREDIT
+      actions, like $MEMORIA credits).
+      - With a Memoria API key ("Authorization: Bearer mem_..."), the credits go to that
+        key's account.
+      - Without one, they go to the account tied to the paying wallet. A wallet that has
+        none gets a new account with one agent ("main"), and its API key is returned ONCE
+        in that answer. The same wallet buying again tops up that same account (no new key).
+  GET /x402/config               whether x402 is on, the network, the price and the pay-to
+                                 address
+
+Each payment counts only once, even if the same one arrives twice at the same moment: it is
+written down (the x402_payments table refuses a second copy) before it is settled. A payment
+the facilitator refuses or can't settle adds nothing. Every settled payment (wallet, amount,
+credits, settle transaction) is in the account's payments history, and in
+/purchases/<account> when the account made that public, like $MEMORIA payments.
+
+The server only checks payments through the facilitator. It never holds, asks for or stores
+a private key or seed phrase: the agent's own x402 client signs the payment.
+
+Settings (environment variables):
+  MEMORIA_X402                   "off" (default) or "on"
+  MEMORIA_X402_NETWORK           base-sepolia (default, the test network) or base
+  MEMORIA_X402_PAY_TO            the wallet that receives the USDC. If x402 is on but this
+                                 isn't a valid address, x402 stays off (with a warning)
+  MEMORIA_X402_USD_PER_CREDIT    0.01
+  MEMORIA_X402_FACILITATOR_URL   the facilitator (default: the public x402.org one, which
+                                 handles the test network)
+"""
+import asyncio
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+import threading
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from urllib.parse import parse_qs
+
+from x402 import PaymentPayload, PaymentRequired, ResourceConfig, ResourceInfo, x402ResourceServer
+from x402.http import FacilitatorConfig, HTTPFacilitatorClient
+from x402.http.constants import DEFAULT_FACILITATOR_URL
+from x402.http.utils import (decode_payment_signature_header, encode_payment_required_header,
+                             encode_payment_response_header)
+from x402.mechanisms.evm.exact import ExactEvmServerScheme
+
+import accounts
+import billing
+import db
+import limits
+import signup
+
+NETWORKS = {  # (name: its CAIP-2 ID, block explorer)
+    "base-sepolia": ("eip155:84532", "https://sepolia.basescan.org"),
+    "base": ("eip155:8453", "https://basescan.org"),
+}
+DEFAULT_NETWORK = "base-sepolia"
+DEFAULT_USD_PER_CREDIT = Decimal("0.01")
+USDC_DECIMALS = 6
+MIN_CREDITS, MAX_CREDITS = 1, 1000
+NEW_ACCOUNT_AGENT = accounts.SIGNUP_AGENT  # "main"
+PATHS = ("/x402/credits", "/x402/config")
+
+
+class X402Error(ValueError):
+    """A payment refused, explained in plain words."""
+
+
+# ---------- settings ----------
+
+_warned: set[str] = set()
+
+
+def _warn(message: str) -> None:
+    if message not in _warned:
+        _warned.add(message)
+        print(f"Memoria x402: {message}", file=sys.stderr, flush=True)
+
+
+def settings() -> dict:
+    network = os.environ.get("MEMORIA_X402_NETWORK", "").strip().lower() or DEFAULT_NETWORK
+    if network not in NETWORKS:
+        _warn(f"MEMORIA_X402_NETWORK must be {' or '.join(NETWORKS)}; using {DEFAULT_NETWORK}.")
+        network = DEFAULT_NETWORK
+    text = os.environ.get("MEMORIA_X402_USD_PER_CREDIT", "").strip()
+    try:
+        price = Decimal(text) if text else DEFAULT_USD_PER_CREDIT
+        if not price.is_finite() or price <= 0:
+            raise InvalidOperation
+    except InvalidOperation:
+        _warn(f"MEMORIA_X402_USD_PER_CREDIT isn't a price above 0; using {DEFAULT_USD_PER_CREDIT}.")
+        price = DEFAULT_USD_PER_CREDIT
+    return {
+        "network": network,
+        "network_id": NETWORKS[network][0],
+        "explorer": NETWORKS[network][1],
+        "pay_to": os.environ.get("MEMORIA_X402_PAY_TO", "").strip().lower(),
+        "usd_per_credit": price,
+        "facilitator_url": (os.environ.get("MEMORIA_X402_FACILITATOR_URL", "").strip()
+                            or DEFAULT_FACILITATOR_URL),
+    }
+
+
+def enabled() -> bool:
+    """True when x402 is on and set up correctly."""
+    if os.environ.get("MEMORIA_X402", "off").strip().lower() != "on":
+        return False
+    if not billing.ADDRESS.match(settings()["pay_to"]):
+        _warn("MEMORIA_X402 is on, but MEMORIA_X402_PAY_TO isn't a valid wallet address "
+              "(0x and 40 hex characters), so x402 stays OFF.")
+        return False
+    return True
+
+
+def config() -> dict:
+    s = settings()
+    on = enabled()
+    return {
+        "x402": on,
+        "network": s["network"],
+        "network_id": s["network_id"],
+        "asset": "USDC",
+        "usd_per_credit": format(s["usd_per_credit"].normalize(), "f"),
+        "actions_per_credit": billing.settings()["actions_per_credit"],
+        "pay_to": s["pay_to"] if on else None,
+        "facilitator": s["facilitator_url"],
+        "buy": f"POST /x402/credits?credits=N (N from {MIN_CREDITS} to {MAX_CREDITS})",
+    }
+
+
+# ---------- the facilitator (replaced in the tests) ----------
+
+def _facilitator(url: str):
+    return HTTPFacilitatorClient(FacilitatorConfig(url=url))
+
+
+_servers: dict = {}
+_servers_lock = threading.Lock()
+
+
+def _resource_server(s: dict) -> x402ResourceServer:
+    """The x402 resource server for these settings, set up once (it asks the facilitator
+    which networks it handles, so this runs in a worker thread)."""
+    key = (s["facilitator_url"], s["network_id"])
+    with _servers_lock:
+        if key not in _servers:
+            server = x402ResourceServer(_facilitator(s["facilitator_url"]))
+            server.register(s["network_id"], ExactEvmServerScheme())
+            server.initialize()
+            _servers[key] = server
+        return _servers[key]
+
+
+def _requirements(server, s: dict, credits: int):
+    price = s["usd_per_credit"] * credits
+    return server.build_payment_requirements(ResourceConfig(
+        scheme="exact", pay_to=s["pay_to"], price=f"${format(price.normalize(), 'f')}",
+        network=s["network_id"], max_timeout_seconds=300))
+
+
+def _usdc(amount) -> str:
+    """Atomic USDC units as dollars, e.g. 50000 -> 0.05."""
+    value = Decimal(int(amount)) / (Decimal(10) ** USDC_DECIMALS)
+    return format(value.normalize(), "f") if value else "0"
+
+
+def _payment_key(payload: PaymentPayload) -> str:
+    """The same signed payment always gives the same key, so it can count only once."""
+    signed = json.dumps(payload.payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(f"{payload.accepted.network}|{signed}".encode()).hexdigest()
+
+
+# ---------- recording payments (database work: run in a worker thread) ----------
+
+def _reserve(payment_key: str, wallet: str, network: str, amount: str, credits: int) -> None:
+    """Write the payment down before settling it. Raises X402Error if it was seen before."""
+    try:
+        db.execute("INSERT INTO x402_payments (payment_key, status, wallet, network, amount, "
+                   "credits, created_at) VALUES (?, 'pending', ?, ?, ?, ?, ?)",
+                   (payment_key, wallet, network, amount, credits, billing._now()))
+    except sqlite3.IntegrityError:
+        raise X402Error("This payment was already used.") from None
+
+
+def _release(payment_key: str) -> None:
+    """The facilitator refused to settle it: nothing was paid, so it may be tried again."""
+    db.execute("DELETE FROM x402_payments WHERE payment_key = ? AND status = 'pending'",
+               (payment_key,))
+
+
+def _mark_unsettled(payment_key: str) -> None:
+    """Settling failed in a way that doesn't say whether the money moved: keep the payment
+    (so it can't be used again) for the host to check by hand."""
+    db.execute("UPDATE x402_payments SET status = 'unsettled' WHERE payment_key = ? "
+               "AND status = 'pending'", (payment_key,))
+
+
+_wallet_lock = threading.Lock()  # one new account per wallet, even for two payments at once
+
+
+def _new_account_name(wallet: str) -> str:
+    for length in (8, 12, 16, 24, 35):  # ("x402-" + 35 hex is the longest name allowed)
+        name = f"x402-{wallet[2:2 + length]}"
+        if accounts.get_account(name) is None:
+            return name
+    raise X402Error("Could not make an account name for this wallet.")
+
+
+def _account_for_wallet(wallet: str) -> tuple[str, str, str | None]:
+    """(account, agent, new API key or None) for a payment without an API key: the account
+    tied to this wallet, or a new one tied to it (its key is returned once)."""
+    with _wallet_lock:
+        rows = db.query("SELECT account, agent FROM wallets WHERE address = ?", (wallet,))
+        if rows:
+            return rows[0]["account"], rows[0]["agent"], None
+        account = _new_account_name(wallet)
+        accounts.create_account(account, name="x402 wallet " + wallet)
+        key = accounts.create_key(account, NEW_ACCOUNT_AGENT)
+        db.execute("INSERT INTO wallets (address, account, agent, linked_at) VALUES (?, ?, ?, ?)",
+                   (wallet, account, NEW_ACCOUNT_AGENT, billing._now()))
+        return account, NEW_ACCOUNT_AGENT, key
+
+
+def _add_credits(payment_key: str, account: str, agent: str, wallet: str, amount: str,
+                 credits: int, tx: str) -> tuple[int, int]:
+    """Mark the payment settled and add its credits. Returns (actions added, starter added)."""
+    actions = credits * billing.settings()["actions_per_credit"]
+    now = billing._now()
+    with db.transaction() as conn:
+        _, starter = billing._ensure(conn, account)
+        if conn.execute("UPDATE x402_payments SET status = 'settled', account = ?, agent = ?, "
+                        "wallet = ?, amount = ?, actions = ?, tx_hash = ?, settled_at = ? "
+                        "WHERE payment_key = ? AND status = 'pending'",
+                        (account, agent, wallet, amount, actions, tx, now,
+                         payment_key)).rowcount != 1:
+            raise X402Error("This payment was already used.")
+        conn.execute("UPDATE billing SET actions = actions + ?, updated_at = ? WHERE account = ?",
+                     (actions, now, account))
+        billing._reset_alerts(conn, account)
+    return actions, starter
+
+
+def payments_of(account: str) -> list[dict]:
+    """The account's settled x402 payments, newest first (for billing.payments_of)."""
+    rows = db.query("SELECT * FROM x402_payments WHERE account = ? AND status = 'settled' "
+                    "ORDER BY settled_at DESC, tx_hash", (account,))
+    out = []
+    for r in rows:
+        explorer = NETWORKS.get(r["network"], (None, None))[1]
+        out.append({
+            "date": r["settled_at"][:10],
+            "claimed_at": r["settled_at"],
+            "tx_hash": r["tx_hash"],
+            "explorer": f"{explorer}/tx/{r['tx_hash']}" if explorer else None,
+            "paid_with": "USDC (x402)",
+            "network": r["network"],
+            "wallet": r["wallet"],
+            "usdc": _usdc(r["amount"]),
+            "credits": r["credits"],
+            "actions": r["actions"],
+        })
+    return out
+
+
+# ---------- buying credits ----------
+
+async def buy(credits: int, payment_header: str | None, account: str | None, agent: str | None,
+              url: str) -> tuple[int, dict, list]:
+    """One request to /x402/credits. Returns (HTTP status, JSON answer, extra headers)."""
+    s = settings()
+    try:
+        server = await asyncio.to_thread(_resource_server, s)
+        requirements = _requirements(server, s, credits)
+    except Exception as e:  # the facilitator can't be reached, or doesn't handle the network
+        _warn(f"the facilitator isn't ready: {type(e).__name__}")
+        return 503, signup._error("Payments can't be taken just now. Try again later."), []
+    resource = ResourceInfo(url=url, description=f"{credits} Memoria credits",
+                            mime_type="application/json")
+
+    async def payment_required(message: str | None = None):
+        required = await server.create_payment_required_response(
+            requirements, resource=resource, error=message)
+        body = required.model_dump(mode="json", by_alias=True, exclude_none=True)
+        return 402, body, [(b"payment-required", encode_payment_required_header(required).encode())]
+
+    if not payment_header:
+        return await payment_required()
+    try:
+        payload = decode_payment_signature_header(payment_header)
+        if not isinstance(payload, PaymentPayload):
+            raise ValueError("x402 version 1 payments aren't taken")
+    except Exception:
+        return await payment_required("That payment couldn't be read. Pay with an x402 "
+                                      "(version 2) client.")
+    matched = server.find_matching_requirements(requirements, payload)
+    if matched is None:
+        return await payment_required("That payment doesn't match this price: pay what this "
+                                      "answer asks for.")
+    try:
+        verified = await server.verify_payment(payload, matched)
+    except Exception as e:
+        _warn(f"verifying a payment failed: {type(e).__name__}")
+        return 503, signup._error("The payment couldn't be checked just now, so nothing was "
+                                  "taken or added. Try again later."), []
+    if not verified.is_valid:
+        return await payment_required("The payment was refused: "
+                                      + (verified.invalid_reason or "it isn't valid") + ".")
+    wallet = (verified.verify.payer or "").lower()
+    if not billing.ADDRESS.match(wallet):
+        return await payment_required("The payment doesn't say which wallet paid.")
+
+    key = _payment_key(payload)
+    try:
+        await asyncio.to_thread(_reserve, key, wallet, s["network"], matched.amount, credits)
+    except X402Error as e:
+        return 409, signup._error(str(e) + " Nothing was added."), []
+    try:
+        settled = await server.settle_payment(payload, matched)
+    except Exception as e:
+        await asyncio.to_thread(_mark_unsettled, key)
+        _warn(f"settling a payment failed: {type(e).__name__}")
+        return 502, signup._error("The payment couldn't be settled just now, so nothing was "
+                                  "added. If USDC left your wallet, contact Memoria with "
+                                  f"payment reference {key[:16]}."), []
+    if not settled.success or not settled.transaction:
+        await asyncio.to_thread(_release, key)
+        return await payment_required("The payment couldn't be settled, so nothing was taken "
+                                      "or added: " + (settled.error_reason or "unknown reason")
+                                      + ".")
+    tx = settled.transaction.lower()
+    amount = str(settled.amount or matched.amount)
+    new_key = None
+    if account is None:
+        account, agent, new_key = await asyncio.to_thread(_account_for_wallet, wallet)
+    actions, starter = await asyncio.to_thread(
+        _add_credits, key, account, agent, wallet, amount, credits, tx)
+    billing._log_starter(account, agent, starter)
+    billing._log(account, agent, "x402_payment", wallet=wallet, usdc=_usdc(amount),
+                 credits=credits, actions=actions, tx_hash=tx, network=s["network"])
+    answer = {
+        "account": account,
+        "credits": credits,
+        "actions_added": actions,
+        "usdc": _usdc(amount),
+        "wallet": wallet,
+        "network": s["network"],
+        "transaction": tx,
+        "explorer": f"{s['explorer']}/tx/{tx}",
+        "balance": await billing.in_thread(billing.balance, account, agent),
+    }
+    if new_key:
+        answer["api_key"] = new_key
+        answer["agent"] = agent
+        answer["message"] = ("A new Memoria account was made for this wallet. This is its API "
+                             "key, shown only once: keep it safe. Paying again from the same "
+                             "wallet tops up this account.")
+    return 200, answer, [(b"payment-response", encode_payment_response_header(settled).encode())]
+
+
+# ---------- HTTP ----------
+
+def handles(path: str) -> bool:
+    return path in PATHS
+
+
+EXPOSE = (b"access-control-expose-headers", b"payment-required, payment-response")
+
+
+async def app(scope, receive, send) -> None:
+    cors = [*signup._cors(scope), EXPOSE]
+    path, method = scope["path"], scope["method"]
+    answer, error = signup._answer, signup._error
+    if method == "OPTIONS":
+        await send({"type": "http.response.start", "status": 204, "headers": [
+            *cors, (b"access-control-allow-methods", b"GET, POST"),
+            (b"access-control-allow-headers", b"authorization, content-type, payment-signature"),
+            (b"access-control-max-age", b"600")]})
+        return await send({"type": "http.response.body", "body": b""})
+    if path == "/x402/config":
+        if method != "GET":
+            return await answer(send, 405, error("Use GET."), cors)
+        return await answer(send, 200, config(), cors)
+    if not enabled():
+        return await answer(send, 404, error("x402 payments are off."), cors)
+    if method != "POST":
+        return await answer(send, 405, error("Use POST."), cors)
+
+    ip = limits.client_ip(scope)
+    wait = limits.per_ip.allow(ip) or limits.failed_logins.blocked_for(ip)
+    if wait:
+        seconds = max(1, round(wait))
+        return await answer(send, 429, error(f"Too many requests. Try again in {seconds} "
+                                             "seconds."),
+                            [*cors, (b"retry-after", str(seconds).encode())])
+
+    query = parse_qs(scope.get("query_string", b"").decode(errors="replace"))
+    try:
+        credits = int(query.get("credits", [""])[0])
+        if not MIN_CREDITS <= credits <= MAX_CREDITS:
+            raise ValueError
+    except ValueError:
+        return await answer(send, 400, error(f"credits must be a whole number from {MIN_CREDITS} "
+                                             f"to {MAX_CREDITS}, e.g. /x402/credits?credits=10."),
+                            cors)
+
+    headers = dict(scope.get("headers", []))
+    auth = headers.get(b"authorization", b"").decode(errors="replace")
+    account = agent = None
+    if auth:
+        key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        try:
+            account, agent = await asyncio.to_thread(accounts.check_key, key)
+        except accounts.AccountError:
+            limits.failed_logins.hit(ip)
+            return await answer(send, 401, error("That API key isn't valid. Leave it out to "
+                                                 "buy for the paying wallet's own account."),
+                                [*cors, (b"www-authenticate", b"Bearer")])
+        if account in billing.NEVER_CHARGED:
+            return await answer(send, 403, error("This key can't use payments."), cors)
+
+    payment = headers.get(b"payment-signature", b"").decode(errors="replace").strip()
+    host = headers.get(b"host", b"").decode(errors="replace") or "localhost"
+    url = f"https://{host}/x402/credits?credits={credits}"
+    status, data, extra = await buy(credits, payment or None, account, agent, url)
+    return await answer(send, status, data, [*cors, *extra])

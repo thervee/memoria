@@ -190,6 +190,21 @@ CREATE TABLE IF NOT EXISTS payments (
     PRIMARY KEY (tx_hash, log_index)              -- so a payment can never be claimed twice
 );
 CREATE INDEX IF NOT EXISTS payments_by_account ON payments(account);
+CREATE TABLE IF NOT EXISTS x402_payments (           -- USDC payments over x402 (x402pay.py)
+    payment_key TEXT PRIMARY KEY,                  -- of the signed payment: each counts once
+    status      TEXT NOT NULL,                     -- pending, settled or unsettled
+    account     TEXT,                              -- (set once settled)
+    agent       TEXT,
+    wallet      TEXT NOT NULL,                     -- the paying wallet, lowercase 0x...
+    network     TEXT NOT NULL,                     -- e.g. base-sepolia
+    amount      TEXT NOT NULL,                     -- USDC units (6 decimals), as text
+    credits     INTEGER NOT NULL,
+    actions     INTEGER,
+    tx_hash     TEXT UNIQUE,                       -- the settle transaction
+    created_at  TEXT NOT NULL,
+    settled_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS x402_payments_by_account ON x402_payments(account);
 CREATE TABLE IF NOT EXISTS outcomes (
     memory_id   TEXT NOT NULL,
     account     TEXT NOT NULL,
