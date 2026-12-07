@@ -1,0 +1,76 @@
+{
+ "_comment": "Made with the stuntman npm package (statementDigest) and viem, signed by a throwaway test key (0x11...11). Memoria must accept exactly these answers.",
+ "signer": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+ "ready": {
+  "v": 1,
+  "kind": "stuntman-ready",
+  "chainId": 4663,
+  "address": "0xaB12aB12aB12aB12aB12aB12aB12aB12aB12aB12",
+  "at": "2026-12-07T20:46:14.911Z",
+  "ready": true,
+  "takes": 31,
+  "badTakeRate": 3.2258064516129035,
+  "worstDrawdown": 1e-06,
+  "pnl": -0.0123,
+  "lastTakeAt": null,
+  "thresholds": {
+   "maxBadRate": 10,
+   "maxDrawdown": 20,
+   "minTakes": 25,
+   "minPnl": null
+  },
+  "checks": [
+   {
+    "name": "badTakeRate",
+    "value": 3.2258064516129035,
+    "limit": 10,
+    "pass": true
+   },
+   {
+    "name": "worstDrawdown",
+    "value": 1e-07,
+    "limit": 20,
+    "pass": true
+   },
+   {
+    "name": "takes",
+    "value": 31,
+    "limit": 25,
+    "pass": true
+   }
+  ],
+  "record": "https://stuntmanhq.xyz/a/0xaB12aB12aB12aB12aB12aB12aB12aB12aB12aB12",
+  "note": "ü \"q\" \n\t\u0001 €",
+  "signature": "0x6cf3248f48f213454fb9166a4b3596f9679a71693a9a2103999ce4d6cef82cd419df3b85af900744bc67d72c514c5d338ac86f5236804abf6a49c4f0278e862a1b",
+  "signer": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+ },
+ "graduation": {
+  "valid": true,
+  "statement": {
+   "v": 1,
+   "kind": "stuntman-graduation",
+   "chainId": 4663,
+   "address": "0xaB12aB12aB12aB12aB12aB12aB12aB12aB12aB12",
+   "takes": 40,
+   "badTakeRate": 0,
+   "worstDrawdown": 12.5,
+   "thresholds": {
+    "maxBadRate": 10,
+    "maxDrawdown": 20,
+    "minTakes": 25,
+    "minPnl": 1e+21
+   },
+   "limitsDigest": null,
+   "gauntlet": [
+    "volatile",
+    "crash"
+   ],
+   "lastTakeId": 40,
+   "issuedAt": "2026-12-07T20:46:14.911Z",
+   "expiresAt": "2027-01-06T20:46:14.911Z",
+   "signature": "0x170eff5cbb48fdc13df9d6264ad4b9ce4e8a19c6438b7135c0d493415199d90a6d7ba930665204f969eb6aa7fe8c059cb39c78c265905a879f4106b1c1e1d3651b",
+   "signer": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+  }
+ },
+ "ready_digest": "0xf1742bd9365a71a3ebb0d702578ef297304bb32afba5fedc9d91cfad34310568"
+}

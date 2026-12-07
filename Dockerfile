@@ -21,7 +21,7 @@ RUN pip install -r requirements.txt
 # Only the code the server needs (listed one by one, so nothing else slips in).
 COPY paths.py setup_cognee.py server.py memoria.py db.py accounts.py identity.py \
      limits.py signup.py dashboard.py demo.py billing.py backup.py restore_backup.py manage_accounts.py \
-     viewer.py x402pay.py proofs.py ./
+     viewer.py x402pay.py proofs.py stuntman.py ./
 # The memory viewer's page (/viewer): these three files only.
 COPY viewer/index.html viewer/app.css viewer/app.js ./viewer/
 

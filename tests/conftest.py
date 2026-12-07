@@ -23,6 +23,7 @@ import db  # noqa: E402
 import identity  # noqa: E402
 import limits  # noqa: E402
 import memoria  # noqa: E402
+import stuntman  # noqa: E402
 
 AGENTS = ("alice", "bob", "carol")
 
@@ -96,6 +97,10 @@ def windows_key_lock_stand_in(monkeypatch):
                             lambda data, encrypt: bytes(b ^ 0x5A for b in data))
 
 
+def _no_stuntman(url):
+    raise OSError("the tests never reach the real Stuntman")
+
+
 @pytest.fixture(autouse=True)
 def clean_settings(monkeypatch):
     """Every test starts with default settings and empty spam-protection counters."""
@@ -104,8 +109,13 @@ def clean_settings(monkeypatch):
                  "MEMORIA_TREASURY_ADDRESS", "MEMORIA_TOKEN_ADDRESS", "MEMORIA_CHAIN_ID",
                  "MEMORIA_RPC_URL", "MEMORIA_TOKENS_PER_CREDIT", "MEMORIA_ACTIONS_PER_CREDIT",
                  "MEMORIA_STARTER_CREDITS", "MEMORIA_MIN_CONFIRMATIONS",
-                 "MEMORIA_CLAIM_START_BLOCK", "MEMORIA_PROXY_SECRET"):
+                 "MEMORIA_CLAIM_START_BLOCK", "MEMORIA_PROXY_SECRET", "MEMORIA_STUNTMAN",
+                 "MEMORIA_STUNTMAN_URL", "MEMORIA_STUNTMAN_SIGNER",
+                 "MEMORIA_STUNTMAN_REQUIRE_GRADUATION"):
         monkeypatch.delenv(name, raising=False)
+    # The tests never ask the real Stuntman: a test that needs it sets a fake witness.
+    stuntman.clear_cache()
+    monkeypatch.setattr(stuntman, "_fetch", _no_stuntman)
     monkeypatch.setenv("MEMORIA_SECRET_KEY", identity.make_server_secret())
     limits.reset_all()
     yield

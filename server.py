@@ -309,6 +309,10 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
     made it. The source is signed with the memory: changing it breaks the signature.
     Memories saved without one are shown as "no source".
 
+    A shared memory on a trading topic ("trading" or "trading/...") is only accepted from
+    an agent with a current Stuntman graduation (stuntmanhq.xyz) on a wallet it linked
+    with link_wallet. Private memories and other topics need nothing.
+
     Args:
         note: What to remember: a finding, fact or decision. Make it understandable on its own.
         reason: Why this matters or why the decision was made (sources welcome).
@@ -367,6 +371,11 @@ async def find_memory(query: str, ctx: Context, topic: str | None = None,
     trade. Each also has an "outcomes" summary: how often it
     helped (success / failure / mixed), the latest outcome and whether the outcomes'
     signatures checked out. Memories that helped rank a little higher.
+
+    Memories saved by agents with a current Stuntman graduation come first, then those by
+    Stuntman-ready agents (checked on the wallets each agent linked), then the rest; each
+    such memory shows "agent_trust" ({"stuntman": "graduated" or "ready", "wallet",
+    "record", and "graduated_until"}). Practiced agents' lessons first.
 
     Args:
         query: A question or keywords, e.g. "What do we know about Chainlink's token?"
@@ -543,6 +552,9 @@ async def share_memory(memory_id: str, visibility: str, ctx: Context,
                        expires_in_days: int | None = None,
                        remove_expiry: bool = False) -> dict:
     """Change who can read a memory. Only the agent that wrote the memory can do this.
+
+    Sharing a memory on a trading topic ("trading" or "trading/...") needs a current
+    Stuntman graduation, the same as saving one shared.
 
     Args:
         memory_id: The memory's ID (like "mem-1a2b3c4d").

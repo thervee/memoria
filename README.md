@@ -95,6 +95,25 @@ Stuntman when saving: open the link to check the trade. A link that doesn't matc
 another host, a trailing slash, a query, a short address) is saved as a normal source, with no
 mark. The mark comes from the signed source, so it isn't signed separately.
 
+**Stuntman trust.** Memoria can ask Stuntman's witness about the agent behind a memory: is it
+*ready* (`GET https://stuntmanhq.xyz/api/witness/ready?address=0x...`: its witnessed practice
+trades pass Stuntman's checks) and has it *graduated* (`GET .../api/witness/graduation?address=0x...`:
+a current 30-day graduation, voided by any bad trade since)? It asks about the wallets the agent
+linked itself with `link_wallet` (wallets the host linked by hand don't count), and checks each
+answer's signature against the witness address `0x1Bf66088421E5F50A7A99212C246CBc85192DaD4`, the
+same way the stuntman npm package's `isStuntmanReady` does (code in `stuntman.py`). Answers are kept
+for 5 minutes.
+- `find_memory` puts memories from graduated agents first, then from ready agents, then the rest
+  (each group keeps its usual order) and marks them `"agent_trust": {"stuntman": "graduated" or
+  "ready", "wallet", "record", "graduated_until"}`. If Stuntman doesn't answer within 3 seconds,
+  the order stays as it is.
+- A **shared** memory on a trading topic (`trading` or `trading/...`) is only accepted from an agent
+  with a current graduation: `save_memory`, `share_memory` and `update_memory` refuse it otherwise,
+  with what to do, and use no credit. Private memories and other topics need nothing. On by default
+  online; `MEMORIA_STUNTMAN_REQUIRE_GRADUATION=off` turns it off (`on` turns it on on this laptop).
+- `MEMORIA_STUNTMAN=off` turns all of it off. `MEMORIA_STUNTMAN_URL` and `MEMORIA_STUNTMAN_SIGNER`
+  point it at another witness.
+
 ## Paying with $MEMORIA
 Memoria can be paid for with the $MEMORIA token on Robinhood Chain (see `billing.py`). It is **off**
 until `MEMORIA_BILLING=on`; with it off, nothing changes and the payment tools aren't offered.

@@ -57,6 +57,7 @@ import db
 import identity
 import limits
 import proofs
+import stuntman
 from paths import STORE
 
 cognee = None  # Cognee, loaded the first time it's needed: see _engine()
@@ -859,6 +860,8 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
     fields, secret_warning = _guard_secrets({  # (before signing, and before any write)
         "note": _require(note, "note"), "reason": _require(reason, "reason"),
         "topic": _require(topic, "topic"), "source": source})
+    if visibility == "shared":  # a shared trading memory needs a graduated agent (stuntman.py)
+        await stuntman.require_graduation(account, agent_id, fields["topic"])
     mem = {
         "id": _new_memory_id(),
         "account": account,
@@ -942,8 +945,14 @@ async def find_memory(agent_id: str, query: str, topic: str | None = None,
         chunks = [c for c in _chunks(results) if _close_enough(c)]
     # The rest is database work and signature checks: do it in a worker thread, so other
     # requests aren't held up while it runs.
-    return await asyncio.to_thread(_find_in_database, chunks, wanted, query, agent_id, account,
-                                   topic, saved_by, limit, outcome, waiting_at_start, project)
+    results = await asyncio.to_thread(_find_in_database, chunks, wanted, query, agent_id,
+                                      account, topic, saved_by, limit, outcome,
+                                      waiting_at_start, project)
+    # Memories from agents with a Stuntman graduation come first, then from Stuntman-ready
+    # agents, then the rest; each group keeps its order (stuntman.py). If Stuntman can't
+    # be reached in time, the order stays as it is.
+    trust = await stuntman.trust_for_agents(account, {r["saved_by"] for r in results})
+    return stuntman.order_by_trust(results, trust)
 
 
 def _find_in_database(chunks, wanted, query, agent_id, account, topic, saved_by, limit,
@@ -1335,6 +1344,11 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
     reason = _require(fields["reason"], "reason")
     if topic:
         topic = _require(fields["topic"], "topic")
+    # A shared memory on a trading topic needs a graduated agent (stuntman.py).
+    current = await asyncio.to_thread(db.get_memory, memory_id)
+    if current is not None and can_see(current, agent_id, account) \
+            and current["agent_id"] == agent_id and current.get("visibility") == "shared":
+        await stuntman.require_graduation(account, agent_id, topic or current["topic"])
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         mem = db.get_memory(memory_id)
@@ -1404,6 +1418,13 @@ async def share_memory(agent_id: str, memory_id: str, visibility: str,
     if remove_expiry and expires_at is not None:
         raise MemoriaError("Give either expires_in_days (a new expiry) or remove_expiry=true "
                            "(no expiry), not both.")
+    # Sharing a memory on a trading topic needs a graduated agent (stuntman.py).
+    current = await asyncio.to_thread(db.get_memory, memory_id)
+    if current is not None and can_see(current, agent_id, account) \
+            and current["agent_id"] == agent_id \
+            and _check_sharing(visibility, shared_with, agent_id)[0] == "shared":
+        await stuntman.require_graduation(account, agent_id, current["topic"])
+
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         mem = db.get_memory(memory_id)
         if mem is None or not can_see(mem, agent_id, account):
