@@ -3,7 +3,7 @@
 Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can buy credits
 without signing up:
 
-  POST /x402/credits?credits=N   (N from 1 to 1000)
+  POST /x402/credits?credits=N   (N: any whole number from 1 up, in one purchase)
       With no payment it answers 402 Payment Required with the x402 price, with one option
       per network in MEMORIA_X402_NETWORKS that the facilitator handles (the
       PAYMENT-REQUIRED header, and the same as JSON in the body). The agent's x402 client
@@ -82,7 +82,12 @@ NETWORKS = {
 NAMES = {caip: name for name, (caip, _) in NETWORKS.items()}
 DEFAULT_NETWORKS = ["base-sepolia"]
 DEFAULT_USD_PER_CREDIT = Decimal("0.01")
-MIN_CREDITS, MAX_CREDITS = 1, 1000
+MIN_CREDITS = 1  # no maximum: any whole number of credits in one purchase, as long as the
+# price fits in one on-chain payment (UINT256_MAX token units) and the actions fit in the
+# database (SQLITE_MAX, its largest whole number). Both are checked before any payment.
+TOKEN_DECIMALS = 6  # USDC and USDG both have 6
+UINT256_MAX = 2 ** 256 - 1
+SQLITE_MAX = 2 ** 63 - 1
 NEW_ACCOUNT_AGENT = accounts.SIGNUP_AGENT  # "main"
 PATHS = ("/x402/credits", "/x402/config")
 
@@ -131,10 +136,15 @@ def settings() -> dict:
     except InvalidOperation:
         _warn(f"MEMORIA_X402_USD_PER_CREDIT isn't a price above 0; using {DEFAULT_USD_PER_CREDIT}.")
         price = DEFAULT_USD_PER_CREDIT
+    if price.normalize().as_tuple().exponent < -TOKEN_DECIMALS:
+        # (so any number of credits costs a whole number of token units: never rounded)
+        _warn(f"MEMORIA_X402_USD_PER_CREDIT can have at most {TOKEN_DECIMALS} decimals (the "
+              f"tokens' smallest unit); using {DEFAULT_USD_PER_CREDIT}.")
+        price = DEFAULT_USD_PER_CREDIT
     return {
         "networks": _networks(),
         "pay_to": os.environ.get("MEMORIA_X402_PAY_TO", "").strip().lower(),
-        "usd_per_credit": price,
+        "usd_per_credit": price,  # (a whole number of the tokens' smallest unit: see below)
         "facilitator_url": (os.environ.get("MEMORIA_X402_FACILITATOR_URL", "").strip()
                             or DEFAULT_FACILITATOR_URL),
     }
@@ -183,7 +193,7 @@ async def config() -> dict:
         "actions_per_credit": billing.settings()["actions_per_credit"],
         "pay_to": s["pay_to"] if on else None,
         "facilitator": s["facilitator_url"],
-        "buy": f"POST /x402/credits?credits=N (N from {MIN_CREDITS} to {MAX_CREDITS})",
+        "buy": f"POST /x402/credits?credits=N (N: any whole number from {MIN_CREDITS} up)",
     }
 
 
@@ -211,14 +221,35 @@ def _resource_server(s: dict) -> x402ResourceServer:
         return _servers[key]
 
 
+def _units(s: dict, credits: int, decimals: int) -> int:
+    """The exact price of these credits in a token's smallest units, in whole-number maths
+    (no rounding and no overflow, however many credits). The price per credit has at most
+    TOKEN_DECIMALS decimals (see settings), so this is always a whole number."""
+    per_credit = s["usd_per_credit"].scaleb(decimals)  # (exact: only moves the point)
+    if per_credit != per_credit.to_integral_value():
+        raise ValueError("the price per credit has more decimals than the token")
+    return credits * int(per_credit)
+
+
+def too_many(s: dict, credits: int) -> str | None:
+    """Why this many credits can't be bought in one purchase, or None if they can."""
+    if credits * billing.settings()["actions_per_credit"] > SQLITE_MAX:
+        return "That's more actions than one account can hold."
+    if _units(s, credits, TOKEN_DECIMALS) > UINT256_MAX:
+        return "That price is too large to pay in one payment."
+    return None
+
+
 def _options(server, s: dict, credits: int) -> list[tuple[str, list]]:
     """(network name, its payment requirements) for each network the facilitator takes.
-    A network it doesn't handle is left out (with a warning in the log)."""
-    price = f"${format((s['usd_per_credit'] * credits).normalize(), 'f')}"
+    A network it doesn't handle is left out (with a warning in the log). The price is given
+    in the token's smallest units, worked out exactly by _units."""
     options = []
     for name in s["networks"]:
         network_id = NETWORKS[name][0]
+        token = token_of(network_id)
         try:
+            price = {"amount": str(_units(s, credits, token["decimals"])), "asset": token["asset"]}
             options.append((name, server.build_payment_requirements(ResourceConfig(
                 scheme="exact", pay_to=s["pay_to"], price=price, network=network_id,
                 max_timeout_seconds=300))))
@@ -242,11 +273,18 @@ def _requirements(server, s: dict, credits: int) -> list:
     return options
 
 
+def _plain(units, decimals: int) -> str:
+    """Smallest token units as a plain number, exactly (whole-number maths, so very large
+    amounts aren't rounded), e.g. 50000 -> "0.05"."""
+    whole, part = divmod(int(units), 10 ** decimals)
+    fraction = f"{part:0{decimals}d}".rstrip("0")
+    return f"{whole}.{fraction}" if fraction else str(whole)
+
+
 def _token_amount(amount, network_id: str, asset: str) -> tuple[str, str]:
     """(symbol, amount as a plain number) for atomic units, e.g. 50000 -> ("USDC", "0.05")."""
     token = find_default_asset(asset, network_id) or token_of(network_id)
-    value = Decimal(int(amount)) / (Decimal(10) ** token["decimals"])
-    return token["symbol"], format(value.normalize(), "f") if value else "0"
+    return token["symbol"], _plain(amount, token["decimals"])
 
 
 def _payment_key(payload: PaymentPayload) -> str:
@@ -327,13 +365,26 @@ def _account_for_wallet(wallet: str) -> tuple[str, str, str | None]:
         return account, agent, f"{accounts.KEY_PREFIX}{key_id}_{secret}"
 
 
+def _room_for(account: str | None, wallet: str, credits: int) -> bool:
+    """Can the account these credits would go to (the key's, or the wallet's) hold them? A
+    balance can't go past SQLITE_MAX (SQLite would quietly turn it into an inexact number)."""
+    if account is None:
+        rows = db.query("SELECT account FROM wallets WHERE address = ?", (wallet,))
+        account = rows[0]["account"] if rows else None
+    rows = db.query("SELECT actions FROM billing WHERE account = ?", (account,)) if account else []
+    held = rows[0]["actions"] if rows else 0
+    return held + credits * billing.settings()["actions_per_credit"] <= SQLITE_MAX
+
+
 def _add_credits(payment_key: str, account: str, agent: str, wallet: str, amount: str,
                  credits: int, tx: str) -> tuple[int, int]:
     """Mark the payment settled and add its credits. Returns (actions added, starter added)."""
     actions = credits * billing.settings()["actions_per_credit"]
     now = billing._now()
     with db.transaction() as conn:
-        _, starter = billing._ensure(conn, account)
+        row, starter = billing._ensure(conn, account)
+        if row["actions"] + actions > SQLITE_MAX:  # (checked before paying too: see _room_for)
+            raise X402Error("That's more actions than one account can hold.")
         if conn.execute("UPDATE x402_payments SET status = 'settled', account = ?, agent = ?, "
                         "wallet = ?, amount = ?, actions = ?, tx_hash = ?, settled_at = ? "
                         "WHERE payment_key = ? AND status = 'pending'",
@@ -357,7 +408,6 @@ def payments_of(account: str) -> list[dict]:
         token = r["token"] or token_of(network_id)["symbol"]
         decimals = (find_default_asset(r["token_address"] or "", network_id)
                     or token_of(network_id))["decimals"]
-        amount = Decimal(int(r["amount"])) / (Decimal(10) ** decimals)
         out.append({
             "date": r["settled_at"][:10],
             "claimed_at": r["settled_at"],
@@ -367,7 +417,7 @@ def payments_of(account: str) -> list[dict]:
             "network": r["network"],
             "token": token,
             "wallet": r["wallet"],
-            "amount": format(amount.normalize(), "f") if amount else "0",
+            "amount": _plain(r["amount"], decimals),
             "credits": r["credits"],
             "actions": r["actions"],
         })
@@ -422,6 +472,9 @@ async def buy(credits: int, payment_header: str | None, account: str | None, age
         return await payment_required("The payment doesn't say which wallet paid.")
     network = NAMES[matched.network]
     token, price = _token_amount(matched.amount, matched.network, matched.asset)
+    if not await asyncio.to_thread(_room_for, account, wallet, credits):
+        return 400, signup._error("That's more actions than this account can hold, so nothing "
+                                  "was taken or added. Buy fewer credits at a time."), []
 
     key = _payment_key(payload)
     try:
@@ -541,14 +594,19 @@ async def app(scope, receive, send) -> None:
                             [*cors, (b"retry-after", str(seconds).encode())])
 
     query = parse_qs(scope.get("query_string", b"").decode(errors="replace"))
-    try:
-        credits = int(query.get("credits", [""])[0])
-        if not MIN_CREDITS <= credits <= MAX_CREDITS:
-            raise ValueError
-    except ValueError:
+    text = query.get("credits", [""])[0]
+    # Digits only (no sign, spaces, decimals or exponents), at least 1, any size. Past 100
+    # digits it can't be paid in one payment anyway (UINT256_MAX has 78).
+    if not re.fullmatch(r"[0-9]+", text) or int(text[:101]) < MIN_CREDITS:
         return await answer(send, 400, error(f"credits must be a whole number from {MIN_CREDITS} "
-                                             f"to {MAX_CREDITS}, e.g. /x402/credits?credits=10."),
+                                             "up, e.g. /x402/credits?credits=10."), cors)
+    if len(text) > 100:
+        return await answer(send, 400, error("That price is too large to pay in one payment."),
                             cors)
+    credits = int(text)
+    problem = too_many(settings(), credits)
+    if problem:
+        return await answer(send, 400, error(problem + " Buy fewer credits at a time."), cors)
 
     headers = dict(scope.get("headers", []))
     auth = headers.get(b"authorization", b"").decode(errors="replace")

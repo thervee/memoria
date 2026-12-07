@@ -133,7 +133,10 @@ Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can a
 [x402](https://x402.org) ("exact" scheme), without signing up
 (see `x402pay.py`). It is **off** until `MEMORIA_X402=on`, and it doesn't change $MEMORIA billing.
 
-- **Buy:** `POST /x402/credits?credits=N` (N from 1 to 1000). With no payment it answers
+- **Buy:** `POST /x402/credits?credits=N`, where N is any whole number from 1 up: there's no maximum
+  per purchase, and the price is worked out exactly however large N is. Only amounts too large to pay in
+  one on-chain payment or to hold in one account's balance are refused, before any payment. With no
+  payment it answers
   `402 Payment Required` with the x402 price, listing one option per network (USDC on Base, USDG on
   Robinhood Chain), all paid to the same address; the agent's x402 client picks one, signs it and sends the
   request again. Memoria has the facilitator verify and settle the payment, and only then adds N credits
@@ -154,7 +157,7 @@ Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can a
   Chain, eip155:4663); a network the facilitator doesn't handle is left out, with a warning in the log, and
   the others keep working), `MEMORIA_X402_PAY_TO` (the wallet that receives the payments on every network;
   without a valid one x402 stays off),
-  `MEMORIA_X402_USD_PER_CREDIT` (default `0.01`) and `MEMORIA_X402_FACILITATOR_URL` (default: the public
+  `MEMORIA_X402_USD_PER_CREDIT` (default `0.01`; at most 6 decimals, the tokens' smallest unit) and `MEMORIA_X402_FACILITATOR_URL` (default: the public
   x402.org facilitator, which handles the test network).
 - **Spam protection:** the endpoint counts toward the per-address limit (`MEMORIA_IP_LIMIT`).
 

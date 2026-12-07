@@ -89,6 +89,7 @@ def ask(web, credits, key=None):
 def sign(required_header: str, wallet, network=NETWORK) -> str:
     """The buyer's x402 client signs what the 402 answer asked for, on this network."""
     buyer = x402Client()
+    buyer.set_spend_controls(False)  # (the client's own $1 cap: off, for the large purchases)
     buyer.register(network, ExactEvmClientScheme(wallet))
     payload = asyncio.run(buyer.create_payment_payload(
         decode_payment_required_header(required_header)))
@@ -130,10 +131,64 @@ def test_the_price_follows_the_setting(x402, monkeypatch):
     assert ask(client(), 4).json()["accepts"][0]["amount"] == "1000000"  # 1 USDC
 
 
-@pytest.mark.parametrize("credits", ["0", "1001", "abc", ""])
-def test_credits_must_be_1_to_1000(x402, credits):
+@pytest.mark.parametrize("credits", ["0", "000", "abc", "", "1.5", "-3", "%2B5", "1e3", "1_000",
+                                     "%205", "10.0"])
+def test_credits_must_be_a_whole_number_from_1(x402, credits):
     r = client().post(f"/x402/credits?credits={credits}")
-    assert r.status_code == 400 and "from 1 to 1000" in r.json()["message"]
+    assert r.status_code == 400 and "whole number from 1 up" in r.json()["message"]
+
+
+@pytest.mark.parametrize("credits", [1001, 50_000, 10 ** 12])
+def test_there_is_no_1000_credit_maximum(x402, credits):
+    r = ask(client(), credits)
+    assert r.status_code == 402
+    assert r.json()["accepts"][0]["amount"] == str(credits * 10_000)  # 0.01 USD = 10,000 units
+
+
+def test_very_large_amounts_are_priced_exactly(x402, monkeypatch):
+    # Whole-number maths: no rounding and no overflow, even past 28 digits (where ordinary
+    # decimal maths would start rounding) and with an awkward price.
+    monkeypatch.setenv("MEMORIA_X402_USD_PER_CREDIT", "0.123457")
+    credits = 4_000_000_000_000_000_000  # 4 x 10^18 credits: 8 x 10^18 actions (just fits)
+    r = ask(client(), credits)
+    assert r.status_code == 402, r.text
+    assert r.json()["accepts"][0]["amount"] == str(credits * 123_457)
+    assert r.json()["accepts"][0]["amount"] == "493828000000000000000000"
+
+
+def test_a_very_large_purchase_is_paid_and_credited_exactly(x402, devs):
+    credits = 123_456_789_012_345  # about 1.2 trillion dollars at 0.01 each
+    r, _ = pay(client(), credits, Account.create(), key=devs["acme/trader"])
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["credits"] == credits and data["actions_added"] == credits * 2
+    assert data["amount"] == "1234567890123.45"  # exact, not 1.23456789012345e12
+    assert actions("acme") == credits * 2
+    (paid,) = billing.payments_of("acme")
+    assert paid["amount"] == "1234567890123.45" and paid["credits"] == credits
+
+
+@pytest.mark.parametrize("credits", [str(5 * 10 ** 18), str(10 ** 80), "9" * 5000])
+def test_more_than_can_be_paid_or_held_is_refused_before_any_payment(x402, credits):
+    r = client().post(f"/x402/credits?credits={credits}")
+    assert r.status_code == 400
+    assert "Buy fewer credits" in r.json()["message"] or "too large" in r.json()["message"]
+    assert x402.verified == [] and db.query("SELECT * FROM x402_payments") == []
+
+
+def test_a_purchase_that_would_overflow_the_balance_is_refused_before_paying(x402, devs):
+    db.execute("INSERT INTO billing (account, actions, updated_at) VALUES ('acme', ?, 'now')",
+               (x402pay.SQLITE_MAX - 10,))
+    r, _ = pay(client(), 6, Account.create(), key=devs["acme/trader"])  # 12 more: too many
+    assert r.status_code == 400 and "more actions than this account can hold" in r.json()["message"]
+    assert x402.settled == [] and actions("acme") == x402pay.SQLITE_MAX - 10
+    r, _ = pay(client(), 5, Account.create(), key=devs["acme/trader"])  # 10 more: just fits
+    assert r.status_code == 200 and actions("acme") == x402pay.SQLITE_MAX
+
+
+def test_a_price_with_more_decimals_than_the_token_falls_back_to_the_default(x402, monkeypatch):
+    monkeypatch.setenv("MEMORIA_X402_USD_PER_CREDIT", "0.0000001")
+    assert ask(client(), 5).json()["accepts"][0]["amount"] == "50000"  # 0.01 each
 
 
 def test_config_shows_it_is_on_the_network_price_and_pay_to(x402):

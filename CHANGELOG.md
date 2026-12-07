@@ -4,6 +4,8 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+- x402: no more 1,000-credit maximum. POST /x402/credits?credits=N takes any whole number from 1 up (digits only), and the price is worked out exactly in whole-number maths, however large N is. Only amounts too large to pay in one on-chain payment or to hold in an account's balance are refused, before any payment is taken. MEMORIA_X402_USD_PER_CREDIT can have at most 6 decimals (the tokens' smallest unit), so no price is ever rounded.
+
 ## v0.5.0 (2026-12-07)
 
 - Secret guard: save_memory and update_memory refuse a note, reason, topic or source that holds a private key (EVM, Solana, Bitcoin WIF), a BIP-39 seed phrase, or an API key (Memoria, Resend and other common shapes), using the same rules as the memoria-agent plugin. The refusal names the rule and the character position, never the value, and uses no credit. Transaction hashes and wallet addresses still save. Set MEMORIA_SECRET_GUARD=warn to save instead with each secret replaced by [REDACTED] and a secret_warning in the result.
