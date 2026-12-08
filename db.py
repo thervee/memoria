@@ -80,7 +80,9 @@ CREATE TABLE IF NOT EXISTS memories (
                                                 -- not on this server (what the file claimed)
     valid_until   TEXT,                         -- UTC time the memory goes stale (none: never)
     project       TEXT NOT NULL DEFAULT 'default', -- keeps one repo's or product's memories apart
-    proof         TEXT                          -- the source is checkable proof (proofs.py)
+    proof         TEXT,                         -- the source is checkable proof (proofs.py)
+    wallet_signature TEXT                       -- JSON: the agent's own wallet signature
+                                                -- (walletsig.py), stored exactly as received
 );
 CREATE INDEX IF NOT EXISTS memories_by_owner ON memories(account, agent_id);
 CREATE INDEX IF NOT EXISTS memories_waiting ON memories(needs_sync) WHERE needs_sync = 1;
@@ -219,6 +221,12 @@ CREATE TABLE IF NOT EXISTS outcomes (
     signature   TEXT,                              -- JSON, like memories' signatures
     PRIMARY KEY (memory_id, agent_id)              -- one outcome per agent per memory
 );
+CREATE TABLE IF NOT EXISTS wallet_signature_nonces (  -- each wallet signature's nonce
+    address    TEXT NOT NULL,                     -- works once (walletsig.py)
+    nonce      TEXT NOT NULL,
+    used_at    TEXT NOT NULL,
+    PRIMARY KEY (address, nonce)
+);
 CREATE TABLE IF NOT EXISTS wallet_proofs (
     account    TEXT NOT NULL,
     address    TEXT NOT NULL,                     -- lowercase 0x...
@@ -232,9 +240,10 @@ CREATE TABLE IF NOT EXISTS wallet_proofs (
 
 MEMORY_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence", "note",
                  "reason", "source", "updated_at", "updated_by", "visibility", "shared_with", "share_expires_at",
-                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "project", "proof", "needs_sync", "sync_version", "processed", "added_version",
+                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "project", "proof", "wallet_signature", "needs_sync", "sync_version", "processed", "added_version",
                  "data_id", "dataset_id")
-JSON_FIELDS = {"shared_with": [], "signature": None, "history": [], "unverified_origin": None}
+JSON_FIELDS = {"shared_with": [], "signature": None, "history": [], "unverified_origin": None,
+               "wallet_signature": None}
 TRUE_FALSE_FIELDS = ("needs_sync", "processed")
 
 # One connection per process, used by one thread at a time.
@@ -299,6 +308,9 @@ def connection() -> sqlite3.Connection:
                     if proofs.kind_of(row["source"]):
                         conn.execute("UPDATE memories SET proof = ? WHERE id = ?",
                                      (proofs.kind_of(row["source"]), row["id"]))
+            # Memories signed by the agent's own wallet (walletsig.py); older ones have none.
+            if "wallet_signature" not in memory_columns:
+                conn.execute("ALTER TABLE memories ADD COLUMN wallet_signature TEXT")
             # x402 payments record their token too; older ones (all USDC on Base) have none.
             x402_columns = {row[1] for row in conn.execute("PRAGMA table_info(x402_payments)")}
             for column in ("token", "token_address"):

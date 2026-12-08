@@ -302,7 +302,8 @@ async def _noted(account: str, result):
 async def save_memory(note: str, reason: str, topic: str, ctx: Context,
                       confidence: str = "medium", visibility: str = "private",
                       shared_with: list[str] | None = None, source: str | None = None,
-                      valid_until: str | None = None, project: str | None = None) -> dict:
+                      valid_until: str | None = None, project: str | None = None,
+                      wallet_signature: dict | None = None) -> dict:
     """Save a note or decision to long-term memory, with the reason behind it.
 
     Add a source whenever you can, so readers can check the claim itself, not just who
@@ -331,6 +332,13 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
             lowercase letters, numbers and dashes), e.g. the folder or git repo name you're
             working in, like "memoria" or "my-app". It keeps one project's memories apart
             from another's. Left out, the memory goes in the "default" project. It's signed with the memory.
+        wallet_signature: Optional: the agent's own wallet signature for this memory (memoryId ""), as
+            {"address", "signature", "signed_at", "nonce"}: EIP-712 typed data
+            "MemoriaMemory" (domain {"name": "Memoria", "version": "1"}) over the memory
+            exactly as stored, signed by a wallet linked to you with link_wallet. Memoria
+            stores it unchanged and shows it with the memory, so anyone can check it against
+            the wallet's address without trusting Memoria. Left out, Memoria signs the memory
+            for you, as always. See walletsig.py for the exact fields.
     """
     agent_id, account = _writer(ctx)
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
@@ -338,7 +346,8 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
     await _run(_secrets_ok(note=note, reason=reason, topic=topic, source=source))  # and secrets
     return await _charged(account, agent_id, "save_memory", lambda: memoria.save_memory(
         agent_id, note, reason, topic, confidence, visibility, shared_with, account=account,
-        source=source, valid_until=valid_until, project=project))
+        source=source, valid_until=valid_until, project=project,
+        wallet_signature=wallet_signature))
 
 
 async def _valid_until_ok(valid_until):
@@ -518,7 +527,8 @@ async def get_outcomes(memory_id: str, ctx: Context) -> dict:
 @mcp.tool()
 async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context,
                         confidence: str | None = None, topic: str | None = None,
-                        valid_until: str | None = None, project: str | None = None) -> dict:
+                        valid_until: str | None = None, project: str | None = None,
+                        wallet_signature: dict | None = None) -> dict:
     """Update an existing memory with new information. The old version is kept in history.
 
     The memory keeps its source, which is signed again with the new version.
@@ -536,6 +546,13 @@ async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context
             keeps the end date it has (or stays without one).
         project: Optional: move the memory to this project (a short slug, like save_memory's).
             Left out, it stays in the project it's in.
+        wallet_signature: Optional: the agent's own wallet signature for the new version (memoryId: this memory's ID, and every field as it will be after the update), as
+            {"address", "signature", "signed_at", "nonce"}: EIP-712 typed data
+            "MemoriaMemory" (domain {"name": "Memoria", "version": "1"}) over the memory
+            exactly as stored, signed by a wallet linked to you with link_wallet. Memoria
+            stores it unchanged and shows it with the memory, so anyone can check it against
+            the wallet's address without trusting Memoria. Left out, Memoria signs the memory
+            for you, as always. See walletsig.py for the exact fields.
     """
     agent_id, account = _writer(ctx)
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
@@ -543,7 +560,7 @@ async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context
     await _run(_secrets_ok(new_note=new_note, reason=reason, topic=topic))  # and secrets
     return await _charged(account, agent_id, "update_memory", lambda: memoria.update_memory(
         agent_id, memory_id, new_note, reason, confidence, topic, account=account,
-        valid_until=valid_until, project=project))
+        valid_until=valid_until, project=project, wallet_signature=wallet_signature))
 
 
 @mcp.tool()
@@ -628,7 +645,8 @@ async def restore_memories(export: dict[str, Any] | str, ctx: Context) -> dict:
 
 
 @mcp.tool()
-async def delete_memory(memory_id: str, ctx: Context) -> dict:
+async def delete_memory(memory_id: str, ctx: Context,
+                        wallet_signature: dict | None = None) -> dict:
     """Delete a memory for good, including its history. Only the agent that wrote it can do this.
 
     Use this for memories that are wrong or no longer useful and shouldn't be kept at all.
@@ -636,10 +654,14 @@ async def delete_memory(memory_id: str, ctx: Context) -> dict:
 
     Args:
         memory_id: The memory's ID (like "mem-1a2b3c4d"), from find_memory or save_memory.
+        wallet_signature: Optional: the agent's own wallet signature for this delete, as
+            {"address", "signature", "signed_at", "nonce"}: EIP-712 typed data
+            "MemoriaDelete" (account, agentId, memoryId, signedAt, nonce), signed by a wallet
+            linked to you. It's checked and kept in Memoria's activity log.
     """
     agent_id, account = _writer(ctx)
-    return await _noted(account, await _run(memoria.delete_memory(agent_id, memory_id,
-                                                            account=account)))
+    return await _noted(account, await _run(memoria.delete_memory(
+        agent_id, memory_id, account=account, wallet_signature=wallet_signature)))
 
 
 # ---------- paying with $MEMORIA (only offered when MEMORIA_BILLING=on; see billing.py) ----------

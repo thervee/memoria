@@ -57,6 +57,7 @@ import db
 import identity
 import limits
 import proofs
+import walletsig
 import stuntman
 from paths import STORE
 
@@ -776,6 +777,12 @@ def _public(mem: dict) -> dict:
         # practice trade: {"kind", "label", "url"}. Left out for an ordinary source.
         **({"proof": proofs.describe(mem.get("source"))} if proofs.kind_of(mem.get("source"))
            else {}),
+        # "wallet" when the agent signed this version with its own wallet (walletsig.py),
+        # which anyone can check against the wallet's address without trusting Memoria;
+        # "server" when only Memoria signed it for the agent (as every memory before).
+        "signature_type": "wallet" if mem.get("wallet_signature") else "server",
+        **({"wallet_signature": walletsig.verification(mem)} if mem.get("wallet_signature")
+           else {}),
         "confidence": mem["confidence"],
         "saved_by": mem["agent_id"],
         "saved_at": mem["created_at"],
@@ -846,13 +853,42 @@ async def _locked(work):
 
 # ---------- the actions ----------
 
+_WALLET_AND_SECRET = ("This memory holds a secret, and a wallet-signed memory can't have it "
+                      "replaced by [REDACTED] (that would break the wallet's signature). "
+                      "Remove the secret, sign again and save.")
+
+
+def _wallet_signature(given) -> dict | None:
+    """The optional wallet_signature argument, checked for shape (walletsig.parse)."""
+    try:
+        return walletsig.parse(given)
+    except walletsig.WalletSignatureError as e:
+        raise MemoriaError(str(e)) from None
+
+
+def _wallet_check(wallet: dict, message: dict, account: str, agent_id: str,
+                  kind: str = "MemoriaMemory") -> dict:
+    try:
+        return walletsig.check(wallet, kind, message, account, agent_id)
+    except walletsig.WalletSignatureError as e:
+        raise MemoriaError(str(e)) from None
+
+
+def _wallet_nonce(wallet: dict) -> None:
+    try:
+        walletsig.use_nonce(wallet)
+    except walletsig.WalletSignatureError as e:
+        raise MemoriaError(str(e)) from None
+
+
 async def save_memory(agent_id: str, note: str, reason: str, topic: str,
                       confidence: str = "medium", visibility: str = "private",
                       shared_with: list[str] | None = None, account: str = LOCAL,
                       source: str | None = None, valid_until: str | None = None,
-                      project: str | None = None) -> dict:
+                      project: str | None = None, wallet_signature=None) -> dict:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
+    wallet = _wallet_signature(wallet_signature)
     visibility, shared_with = _check_sharing(visibility, shared_with, agent_id)
     source = _check_source(source)
     valid_until = _check_valid_until(valid_until)
@@ -878,8 +914,14 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
         "visibility": visibility,
         "shared_with": shared_with,
     }
+    if wallet and secret_warning:
+        raise MemoriaError(_WALLET_AND_SECRET)
     _sign(mem, who)  # prove this agent wrote it
     def in_database():  # (run in a worker thread, so other requests aren't held up)
+        if wallet:  # (before the quota: a refused signature uses nothing)
+            mem["wallet_signature"] = _wallet_check(wallet, walletsig.memory_message(
+                mem, wallet["signed_at"], wallet["nonce"]), account, agent_id)
+            _wallet_nonce(wallet)
         _use_quota(account, new_memory=True)
         mem["word_search_only"] = topic_is_word_search_only(account, mem["topic"])
         if not mem["word_search_only"]:
@@ -1325,9 +1367,10 @@ def _words(text: str) -> set[str]:
 async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: str,
                         confidence: str | None = None, topic: str | None = None,
                         account: str = LOCAL, valid_until: str | None = None,
-                        project: str | None = None) -> dict:
+                        project: str | None = None, wallet_signature=None) -> dict:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
+    wallet = _wallet_signature(wallet_signature)
     memory_id = _require(memory_id, "memory_id")
     new_note = _require(new_note, "new_note")
     reason = _require(reason, "reason")
@@ -1344,6 +1387,8 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
     reason = _require(fields["reason"], "reason")
     if topic:
         topic = _require(fields["topic"], "topic")
+    if wallet and secret_warning:
+        raise MemoriaError(_WALLET_AND_SECRET)
     # A shared memory on a trading topic needs a graduated agent (stuntman.py).
     current = await asyncio.to_thread(db.get_memory, memory_id)
     if current is not None and can_see(current, agent_id, account) \
@@ -1359,13 +1404,27 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
                 f"Only the agent that wrote this memory ('{mem['agent_id']}') can update it. "
                 "Memories shared with you are read-only: save your own memory instead."
             )
+        signed = None
+        if wallet:  # the new version as it will be stored, checked before the quota
+            after = {**mem, "note": new_note, "reason": reason,
+                     **({"confidence": confidence} if confidence else {}),
+                     **({"valid_until": valid_until} if valid_until else {}),
+                     **({"project": project} if project is not None else {}),
+                     **({"topic": topic.strip()} if topic else {})}
+            signed = _wallet_check(wallet, walletsig.memory_message(
+                after, wallet["signed_at"], wallet["nonce"], memory_id), account, agent_id)
+            _wallet_nonce(wallet)
         _use_quota(account, new_memory=False)
 
         # Keep the old version in the history so nothing is lost.
         mem.setdefault("history", []).append({
             "note": mem["note"], "reason": mem["reason"], "confidence": mem["confidence"],
             "topic": mem["topic"], "replaced_at": _now(), "replaced_by": agent_id,
+            # (the old version's wallet signature, if it had one, kept unchanged)
+            **({"wallet_signature": mem["wallet_signature"]} if mem.get("wallet_signature")
+               else {}),
         })
+        mem["wallet_signature"] = signed  # (none: this version is signed by Memoria only)
         mem["note"] = new_note
         mem["reason"] = reason
         if confidence:
@@ -1471,10 +1530,14 @@ def known_agents(account: str) -> set[str]:
 
 
 async def delete_memory(agent_id: str, memory_id: str, via: str | None = None,
-                        account: str = LOCAL) -> dict:
-    """Delete a memory for good. Only the agent that wrote it may do this."""
+                        account: str = LOCAL, wallet_signature=None) -> dict:
+    """Delete a memory for good. Only the agent that wrote it may do this. With a
+    wallet_signature (walletsig.py), the agent's wallet signature for the delete is checked
+    and kept in the activity log."""
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
+    wallet = _wallet_signature(wallet_signature)
     memory_id = _require(memory_id, "memory_id")
+    signed = {}
     def in_database():  # (run in a worker thread, so other requests aren't held up)
         mem = db.get_memory(memory_id)
         if mem is None or not can_see(mem, agent_id, account):
@@ -1483,6 +1546,11 @@ async def delete_memory(agent_id: str, memory_id: str, via: str | None = None,
             raise MemoriaError(
                 f"Only the agent that wrote this memory ('{mem['agent_id']}') can delete it."
             )
+        if wallet:
+            signed.update(_wallet_check(wallet, walletsig.delete_message(
+                account, agent_id, memory_id, wallet["signed_at"], wallet["nonce"]),
+                account, agent_id, kind="MemoriaDelete"))
+            _wallet_nonce(wallet)
         with db.transaction():
             db.remove_memory(memory_id)
             # The background worker removes it from Cognee (text, search data and graph).
@@ -1492,9 +1560,10 @@ async def delete_memory(agent_id: str, memory_id: str, via: str | None = None,
         return mem
     mem = await _locked(in_database)
     _log(identity.principal(account, agent_id), "delete", memory_id=memory_id, topic=mem["topic"],
-         **({"via": via} if via else {}))
+         **({"via": via} if via else {}), **({"wallet_signature": signed} if signed else {}))
     _kick()
-    return {"deleted": memory_id}
+    return {"deleted": memory_id, **({"signature_type": "wallet", "signed_by_wallet":
+                                      signed["address"]} if signed else {})}
 
 
 # ---------- the background worker: keeps Cognee in step with Memoria's database ----------
@@ -1673,7 +1742,9 @@ EXPORT_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence
                  "reason", "source", "updated_at", "updated_by", "history", "signature",
                  # Kept so a restored copy stays marked as such: a memory of unverified
                  # origin must never come back "verified" after an export and a restore.
-                 "restored_from", "unverified_origin", "valid_until", "project")
+                 "restored_from", "unverified_origin", "valid_until", "project",
+                 # The agent's own wallet signature, kept unchanged (walletsig.py).
+                 "wallet_signature")
 ORIGIN_KEYS = ("signed_by", "claimed_memory_id", "claimed_created_at", "claimed_updated_at")
 OUTCOME_EXPORT_FIELDS = ("agent_id", "result", "note", "recorded_at", "signature")
 # The most memories one restore request can hold: even the smallest exported memory takes
@@ -1959,6 +2030,8 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
             mem = {field: original[field] for field in EXPORT_FIELDS if field in original}
             mem.update(visibility="private", shared_with=[])  # old shares don't carry over
             found = _redact_memory(mem) if redact else []
+            if found:  # (redacted: what the wallet signed is no longer what's stored)
+                mem.pop("wallet_signature", None)
             word_only = _under_prefixes(mem.get("topic"), prefixes)
             if not known:
                 # Signed by an agent that isn't on this server: anyone could have made that

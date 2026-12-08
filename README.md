@@ -326,6 +326,27 @@ affect it.
 So a signature proves "an agent holding this key saved it, and it hasn't changed since". It does not
 protect against someone who already controls Memoria and your Windows account on this laptop.
 
+### Wallet signatures (optional)
+To prove a memory came from the agent itself, without trusting whoever runs Memoria, an agent can also
+sign it with its own wallet. `save_memory`, `update_memory` and `delete_memory` take an optional
+`wallet_signature`: `{"address", "signature", "signed_at", "nonce"}`, an EIP-712 signature with domain
+`{"name": "Memoria", "version": "1"}` of:
+
+- `MemoriaMemory(string account, string agentId, string memoryId, string topic, string note, string reason, string confidence, string source, string project, string validUntil, uint64 signedAt, bytes32 nonce)`
+  for saves (`memoryId` "") and updates (`memoryId` the memory's ID, with the full new version);
+- `MemoriaDelete(string account, string agentId, string memoryId, uint64 signedAt, bytes32 nonce)` for deletes.
+
+The fields are the memory exactly as stored: no spaces at either end, confidence in lowercase,
+`source` "" for none, `project` "default" for none, `validUntil` in UTC as stored (e.g.
+`2027-01-01T23:59:59+00:00`, "" for none). `signedAt` (Unix seconds) must be within 10 minutes of
+now, each `nonce` (32 random bytes) works once, and the wallet must be linked to that same agent with
+`wallet_challenge` and `link_wallet`. A signature that doesn't fit is refused before anything is saved
+or charged, and the refusal lists the exact fields to sign. The signature is stored unchanged and
+shown with the memory as `wallet_signature` (address, signature, typed data and whether it still
+verifies), with `"signature_type": "wallet"`; memories without one show `"signature_type": "server"`.
+Memoria's own signature stays on every memory. The `memoria-agent` npm tool can do all of this
+for you (`memoria-agent wallet`).
+
 ## Files
 | File / folder | What it is |
 |---|---|
@@ -334,6 +355,7 @@ protect against someone who already controls Memoria and your Windows account on
 | `memoria.py` | The memory engine (save / find / update) and the background worker |
 | `db.py` | Memoria's database: where memories, agents and accounts are kept |
 | `billing.py` | Paying with $MEMORIA: balances, wallet linking, claiming payments, the pay page's endpoints |
+| `walletsig.py` | Memories signed by the agent's own wallet (EIP-712): checking and showing `wallet_signature` |
 | `x402pay.py` | Buying credits with USDC or USDG over x402 (`/x402/credits`, `/x402/config`), off unless `MEMORIA_X402=on` |
 | `paths.py` | Where data is kept (`MEMORIA_DATA_DIR`) and whether Memoria runs online (`MEMORIA_ONLINE`) |
 | `Dockerfile` / `.dockerignore` / `.railway/railway.ts` | Everything Railway needs to build and run Memoria |
