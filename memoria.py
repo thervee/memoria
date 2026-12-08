@@ -53,6 +53,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 import accounts
+import anchors
 import db
 import identity
 import limits
@@ -935,6 +936,7 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
             _sign(mem, who)  # the ID is part of what's signed
         else:
             raise MemoriaError("Could not save the memory just now. Please try again.")
+        anchors.record("version", mem, _signed_content(mem))  # (only when anchoring is on)
     await _locked(in_database)
     _log(who, "save", memory_id=mem["id"], topic=mem["topic"])
     _kick()
@@ -1447,6 +1449,7 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
         else:
             _mark_changed(mem)  # the background worker updates it in Cognee
         db.put_memory(mem)
+        anchors.record("version", mem, _signed_content(mem))  # (only when anchoring is on)
         return mem
     mem = await _locked(in_database)
     _log(who, "update", memory_id=memory_id)
@@ -1557,6 +1560,9 @@ async def delete_memory(agent_id: str, memory_id: str, via: str | None = None,
             # If it was never added to Cognee, the worker notices that and skips it.
             if mem.get("data_id"):
                 db.queue_forget(mem["data_id"], mem["dataset_id"], memory_id)
+            # (only when anchoring is on: the delete of this, its last version)
+            anchors.record("delete", mem, _signed_content(mem),
+                           wallet_signature=signed.get("signature") or "")
         return mem
     mem = await _locked(in_database)
     _log(identity.principal(account, agent_id), "delete", memory_id=memory_id, topic=mem["topic"],
@@ -1599,6 +1605,15 @@ async def paused():
     async with _cognee_lock:  # wait for the worker to finish its current pass
         async with _write_lock:
             yield
+
+
+def start_anchoring() -> None:
+    """Called when Memoria starts: the hourly anchors (anchors.py), if MEMORIA_ANCHORS is on
+    or dry-run. The first time, every memory that exists then goes into the genesis batch,
+    recorded while changes are held so none slips in between."""
+    async def begin():
+        return await _locked(lambda: anchors.genesis(db.all_memories(), _signed_content))
+    anchors.start(begin)
 
 
 def start_background_work() -> None:
@@ -2068,6 +2083,7 @@ async def _restore_part(agent_id: str, export, account: str = LOCAL,
                 if not word_only:
                     _mark_changed(mem)
                     db.put_memory(mem)
+            anchors.record("restore", mem, _signed_content(mem))  # (only when anchoring is on)
             restored.append({"memory_id": mem["id"], "restored_from": original_id,
                              **({} if known else {"origin": "unverified"})})
             if found:

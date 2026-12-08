@@ -2,3 +2,6 @@
 # Install with: .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 -r requirements.txt
 pytest==9.2.0
+# A local Ethereum chain in this process, for testing the anchor contract (tests/test_anchors.py)
+py-evm==0.12.1b1
+eth-tester==0.14.0b1

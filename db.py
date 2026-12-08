@@ -236,6 +236,47 @@ CREATE TABLE IF NOT EXISTS wallet_proofs (
     used_tx    TEXT,                              -- the transaction that proved it
     PRIMARY KEY (account, address)
 );
+CREATE TABLE IF NOT EXISTS anchor_leaves (            -- one per memory change (anchors.py)
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind            TEXT NOT NULL,                    -- genesis, version, delete or restore
+    memory_id       TEXT NOT NULL,
+    version         INTEGER NOT NULL,
+    content_sha256  TEXT NOT NULL,                    -- of the memory's signed content
+    server_signature TEXT NOT NULL,
+    wallet_signature TEXT NOT NULL,                   -- "" when the wallet didn't sign
+    salt            TEXT NOT NULL,                    -- 32 random bytes (0x...), kept private
+    recorded_at     TEXT NOT NULL,
+    batch           INTEGER,                          -- set when it goes into a batch
+    seq             INTEGER UNIQUE,                   -- its number across all batches
+    leaf_hash       TEXT
+);
+CREATE INDEX IF NOT EXISTS anchor_leaves_waiting ON anchor_leaves(batch, id);
+CREATE TABLE IF NOT EXISTS anchor_batches (           -- one Merkle root each (anchors.py)
+    batch         INTEGER PRIMARY KEY,                -- 1, 2, 3...: the contract's batch number
+    kind          TEXT NOT NULL,                      -- genesis or hourly
+    root          TEXT NOT NULL,
+    previous_root TEXT NOT NULL,
+    first_seq     INTEGER NOT NULL,
+    last_seq      INTEGER NOT NULL,
+    count         INTEGER NOT NULL,
+    first_at      TEXT NOT NULL,                      -- when its first and last change happened
+    last_at       TEXT NOT NULL,
+    built_at      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS anchor_posts (             -- each batch's post, per chain
+    batch     INTEGER NOT NULL,
+    network   TEXT NOT NULL,
+    status    TEXT NOT NULL,                          -- sent, posted or failed
+    tx_hash   TEXT,
+    block     INTEGER,
+    error     TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (batch, network)
+);
+CREATE TABLE IF NOT EXISTS anchor_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 MEMORY_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence", "note",

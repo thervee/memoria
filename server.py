@@ -39,6 +39,7 @@ from mcp.server.mcpserver import Context, MCPServer  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 import accounts  # noqa: E402
+import anchors  # noqa: E402
 import backup  # noqa: E402
 import billing  # noqa: E402
 import dashboard  # noqa: E402
@@ -787,6 +788,7 @@ def build_app():
                     memoria.start_background_work()
                     backup.start()  # daily backups of memory_store
                     x402pay.enabled()  # (logs why, if x402 is on but can't start)
+                    memoria.start_anchoring()  # (off unless MEMORIA_ANCHORS is set)
                     memoria.log_memory("after startup")
                 return message
             return await agents_app(scope, receive_and_resume, send)
@@ -800,6 +802,8 @@ def build_app():
             return await billing.app(scope, receive, send)
         if scope["type"] == "http" and x402pay.handles(scope["path"]):
             return await x402pay.app(scope, receive, send)  # (off unless MEMORIA_X402=on)
+        if scope["type"] == "http" and anchors.handles(scope["path"]):
+            return await anchors.app(scope, receive, send)  # (public, read-only)
         if scope["type"] == "http" and viewer.handles(scope["path"]):
             return await viewer.app(scope, receive, send)  # (checks its own API key)
         return await agents_app(scope, receive, send)

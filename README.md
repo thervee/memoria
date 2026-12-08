@@ -347,6 +347,32 @@ verifies), with `"signature_type": "wallet"`; memories without one show `"signat
 Memoria's own signature stays on every memory. The `memoria-agent` npm tool can do all of this
 for you (`memoria-agent wallet`).
 
+### Hourly anchors (off by default)
+Signatures prove who wrote a memory; anchors prove when a version existed, and that none was quietly
+dropped or rewritten later. With `MEMORIA_ANCHORS=dry-run` or `on`, every new version (save or
+update), delete and restore is recorded. Once an hour (UTC) the changes since the last batch become
+one batch: each gets the next sequence number and a salted leaf hash, and the batch's Merkle root is
+posted to the `MemoriaAnchor` contract (`contracts/MemoriaAnchor.sol`). The first batch is a
+"genesis" batch of every memory that exists when anchoring starts. The contract only accepts the next
+batch, from the posting wallet, naming the root before it, so a posted batch can't be replaced,
+skipped or reordered. `/anchors` (and `/anchors.json`, `/anchors/<batch>.json`) lists every batch,
+its root, its transaction and its leaf hashes: never memory content, IDs, accounts or salts.
+
+| Setting | What it does |
+|---|---|
+| `MEMORIA_ANCHORS` | `off` (default): nothing recorded or posted. `dry-run`: batches built and shown on `/anchors`, not posted. `on`: also posted |
+| `MEMORIA_ANCHOR_NETWORKS` | `robinhood` (Robinhood Chain, default), `base`, or `robinhood,base` |
+| `MEMORIA_ANCHOR_CONTRACTS` | The contract on each, e.g. `robinhood=0x...` |
+| `MEMORIA_ANCHOR_KEY` | The posting wallet's private key (pays gas only; never logged or shown) |
+| `MEMORIA_ANCHOR_RPCS` | Optional RPCs, e.g. `base=https://...` |
+| `MEMORIA_ANCHOR_MAX_GWEI` | Above this gas price (default 1 gwei) a post waits for the next hour |
+
+To start posting: make a posting wallet and put a little ETH in it on each chain, set
+`MEMORIA_ANCHOR_KEY`, deploy the contract once per chain with `python anchors.py deploy robinhood`
+(it prints the address for `MEMORIA_ANCHOR_CONTRACTS`), then set `MEMORIA_ANCHORS=on`. A post uses
+about 37,000 gas, so 24 a day cost a few cents. `contracts/build.js` rebuilds
+`contracts/MemoriaAnchor.json` from the source (Solidity 0.8.28), and the tests check they match.
+
 ## Files
 | File / folder | What it is |
 |---|---|
@@ -355,6 +381,8 @@ for you (`memoria-agent wallet`).
 | `memoria.py` | The memory engine (save / find / update) and the background worker |
 | `db.py` | Memoria's database: where memories, agents and accounts are kept |
 | `billing.py` | Paying with $MEMORIA: balances, wallet linking, claiming payments, the pay page's endpoints |
+| `anchors.py` | Hourly anchors: records each change, builds the hourly Merkle batches, posts them on chain, serves `/anchors` |
+| `contracts/` | `MemoriaAnchor.sol` (the anchor contract), its compiled `MemoriaAnchor.json` and `build.js` |
 | `walletsig.py` | Memories signed by the agent's own wallet (EIP-712): checking and showing `wallet_signature` |
 | `x402pay.py` | Buying credits with USDC or USDG over x402 (`/x402/credits`, `/x402/config`), off unless `MEMORIA_X402=on` |
 | `paths.py` | Where data is kept (`MEMORIA_DATA_DIR`) and whether Memoria runs online (`MEMORIA_ONLINE`) |
