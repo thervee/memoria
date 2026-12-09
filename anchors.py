@@ -640,7 +640,7 @@ def _page(data: dict) -> str:
         rows.append(
             f"<tr><td>{b['batch']}</td><td>{e(b['kind'])}</td>"
             f"<td><code>{e(b['root'])}</code></td><td>{b['first_seq']}–{b['last_seq']} "
-            f"({b['count']})</td><td>{e(b['last_at'])}</td><td>{'<br>'.join(posts)}</td>"
+            f"({b['count']})</td><td>{_time(b['last_at'])}</td><td>{'<br>'.join(posts)}</td>"
             f'<td><a href="{e(b["leaves"])}">leaves</a></td></tr>')
     if data["mode"] == "off":
         status = "Anchoring is off: nothing is recorded or posted yet."
@@ -665,11 +665,47 @@ batch's Merkle root is posted on chain. Each root names the one before it, so a 
 replaced, skipped or reordered. Only salted hashes are listed here: never memory content, IDs or accounts.</p>
 <p><strong>{status}</strong> Chains: {chains}.{(' Posting wallet: <code>' + e(data['poster']) + '</code>.') if data['poster'] else ''}
 {f" Changes waiting for the next batch: {data['waiting_changes']}." if data['mode'] != 'off' else ''}</p>
-<table><thead><tr><th>Batch</th><th>Kind</th><th>Root</th><th>Changes (seq)</th><th>Last change (UTC)</th><th>On chain</th><th></th></tr></thead>
+<table><thead><tr><th>Batch</th><th>Kind</th><th>Root</th><th>Changes (seq)</th><th>Last change (<span id="tz">UTC</span>)</th><th>On chain</th><th></th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan="7" class="muted">No batches yet.</td></tr>'}</tbody></table>
 {more}
 <p class="muted">Machine-readable: <a href="/anchors.json">/anchors.json</a>. {e(data['how_to_check'])}</p>
+{LOCAL_TIME_SCRIPT}
 </body></html>"""
+
+
+def _time(at: str | None) -> str:
+    """A UTC time as the page shows it: in UTC, until LOCAL_TIME_SCRIPT turns it into the
+    visitor's own time (the UTC value stays in datetime, and on hover)."""
+    if not at:
+        return ""
+    return f'<time datetime="{html.escape(at)}" title="{html.escape(at)} (UTC)">{html.escape(at)}</time>'
+
+
+# Shows each <time datetime="..."> in the visitor's local time zone, e.g. "9 Dec 2026,
+# 10:28 AM WAT" (with scripts off, the page keeps showing UTC).
+LOCAL_TIME_SCRIPT = """<script>
+(function () {
+  var date = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", year: "numeric",
+                                               hour: "numeric", minute: "2-digit", hour12: true});
+  function zone(d) {
+    try {
+      var z = new Intl.DateTimeFormat(navigator.language, {timeZoneName: "short"}).formatToParts(d)
+        .filter(function (p) { return p.type === "timeZoneName"; })[0];
+      return z ? " " + z.value : "";
+    } catch (e) { return ""; }
+  }
+  document.querySelectorAll("time[datetime]").forEach(function (t) {
+    var d = new Date(t.getAttribute("datetime"));
+    if (isNaN(d)) return;
+    var p = {};
+    date.formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
+    t.textContent = p.day + " " + p.month + " " + p.year + ", " + p.hour + ":" + p.minute + " "
+      + (p.dayPeriod || "").toUpperCase() + zone(d);
+  });
+  var label = document.getElementById("tz");
+  if (label) label.textContent = "your time";
+})();
+</script>"""
 
 
 def handles(path: str) -> bool:

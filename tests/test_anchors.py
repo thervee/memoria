@@ -271,6 +271,23 @@ def test_the_pages_list_batches_and_leaves_but_nothing_private(dry):
     assert web.post("/anchors.json").status_code == 405
 
 
+def test_the_page_shows_times_for_the_visitors_time_zone_and_the_json_stays_utc(dry):
+    begin()
+    save("a note")
+    anchors.build_batches(SOON)
+    web = TestClient(server.build_app())
+    data = web.get("/anchors.json").json()
+    page = web.get("/anchors").text
+    for b in data["batches"]:
+        at = b["last_at"]
+        assert at.endswith("+00:00")  # the JSON is unchanged: UTC
+        # (UTC in the tag and on hover; the script turns the text into local time)
+        assert f'<time datetime="{at}" title="{at} (UTC)">{at}</time>' in page
+    assert web.get("/anchors/1.json").json()["last_at"].endswith("+00:00")
+    assert page.count("<script>") == 1 and 'querySelectorAll("time[datetime]")' in page
+    assert 'timeZoneName: "short"' in page and 'Last change (<span id="tz">UTC</span>)' in page
+
+
 def test_the_pages_go_back_page_by_page(dry, monkeypatch):
     monkeypatch.setattr(anchors, "PAGE_SIZE", 2)
     begin()
