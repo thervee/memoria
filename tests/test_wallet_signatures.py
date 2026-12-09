@@ -129,6 +129,44 @@ def test_find_list_and_the_viewer_show_it(store, devs):
     assert shown["wallet_signature"]["address"] == w.address.lower()
 
 
+def test_the_wallet_is_the_signer_shown_at_the_top(wallet):
+    address = wallet.address.lower()
+    saved = save(sign(wallet, content()))
+    found = run(m.list_memories("alice"))
+    for shown in (saved, *found, m._public(db.get_memory(saved["memory_id"]))):
+        assert shown["signed_by"] == address and shown["public_key"] is None
+        assert shown["verification"] == "verified" and shown["signed_by_author"] is True
+        assert shown["verification_detail"].startswith(f"signed by wallet {address}")
+        server_sig = shown["server_signature"]  # Memoria's own, kept second
+        assert server_sig["verification"] == "verified" and server_sig["signed_by"] == "alice"
+        assert server_sig["public_key"]
+
+
+def test_a_server_signed_memory_shows_memoria_as_the_signer(store):
+    saved = save()
+    assert saved["signed_by"] == "alice" and saved["public_key"]
+    assert "server_signature" not in saved
+
+
+def test_a_wallet_signature_that_no_longer_matches_falls_back_to_memoria(wallet):
+    mid = save(sign(wallet, content()))["memory_id"]
+    db.execute("UPDATE memories SET note = 'ETH broke 9,000.' WHERE id = ?", (mid,))
+    shown = m._public(db.get_memory(mid))
+    assert shown["signed_by"] == "alice" and "server_signature" not in shown
+    assert shown["verification"] == "NOT verified"
+    assert shown["wallet_signature"]["verification"] == "NOT verified"
+
+
+def test_a_failing_server_signature_is_still_reported_beside_the_wallet(wallet):
+    mid = save(sign(wallet, content()))["memory_id"]
+    db.execute("UPDATE memories SET created_at = '2020-01-01T00:00:00+00:00' WHERE id = ?",
+               (mid,))
+    shown = m._public(db.get_memory(mid))
+    assert shown["signed_by"] == wallet.address.lower() and shown["verification"] == "verified"
+    assert shown["server_signature"]["verification"] == "NOT verified"
+    assert "Memoria's own signature is NOT verified" in shown["verification_detail"]
+
+
 # ---------- refused, before anything is saved ----------
 
 def nothing_saved():

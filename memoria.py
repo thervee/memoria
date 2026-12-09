@@ -762,10 +762,36 @@ def _verification(mem: dict) -> dict:
             "signed_by_author": by_author}
 
 
+def _signer(mem: dict) -> tuple[dict, dict | None]:
+    """Who signed this version, as results show it at the top, and the memory's wallet
+    signature checked now (None if it has none).
+
+    With a verified wallet signature the top-level "verification" and "signed_by" are the
+    wallet's: its address, checkable by anyone without trusting Memoria. Memoria's own
+    signature is then shown second, under "server_signature". Otherwise they are Memoria's
+    signature, as before."""
+    server = {**_verification(mem),
+              "signed_by": (mem.get("signature") or {}).get("signed_by"),
+              "public_key": (mem.get("signature") or {}).get("public_key")}
+    wallet = walletsig.verification(mem) if mem.get("wallet_signature") else None
+    if not wallet or wallet.get("verification") != "verified" or mem.get("unverified_origin"):
+        return server, wallet
+    signed_for = ((wallet.get("typed_data") or {}).get("message") or {}).get("agentId")
+    detail = wallet["verification_detail"]
+    if server["verification"] != "verified":
+        detail += f"; Memoria's own signature is NOT verified ({server['verification_detail']})"
+    return {"verification": "verified", "verification_detail": detail,
+            "signed_by_author": (signed_for == mem["agent_id"]
+                                 and (mem.get("updated_by") or mem["agent_id"]) == mem["agent_id"]),
+            "signed_by": wallet["address"], "public_key": None,
+            "server_signature": server}, wallet
+
+
 def _public(mem: dict) -> dict:
     """What agents get back: the memory and its labels (not Cognee's internal IDs)."""
+    signer, wallet = _signer(mem)
     return {
-        **_verification(mem),
+        **{k: signer[k] for k in ("verification", "verification_detail", "signed_by_author")},
         "memory_id": mem["id"],
         "account": account_of(mem),
         "topic": mem["topic"],
@@ -782,8 +808,7 @@ def _public(mem: dict) -> dict:
         # which anyone can check against the wallet's address without trusting Memoria;
         # "server" when only Memoria signed it for the agent (as every memory before).
         "signature_type": "wallet" if mem.get("wallet_signature") else "server",
-        **({"wallet_signature": walletsig.verification(mem)} if mem.get("wallet_signature")
-           else {}),
+        **({"wallet_signature": wallet} if wallet else {}),
         "confidence": mem["confidence"],
         "saved_by": mem["agent_id"],
         "saved_at": mem["created_at"],
@@ -811,8 +836,12 @@ def _public(mem: dict) -> dict:
         # file claimed (its signer and dates). Information only: none of it can be checked.
         **({"unverified_origin": mem["unverified_origin"]} if mem.get("unverified_origin")
            else {}),
-        "signed_by": (mem.get("signature") or {}).get("signed_by"),
-        "public_key": (mem.get("signature") or {}).get("public_key"),
+        # The wallet's address when a verified wallet signature signed this version (then
+        # Memoria's own signature is under server_signature), else Memoria's signer.
+        "signed_by": signer["signed_by"],
+        "public_key": signer["public_key"],
+        **({"server_signature": signer["server_signature"]} if "server_signature" in signer
+           else {}),
     }
 
 
