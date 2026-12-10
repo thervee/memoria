@@ -277,6 +277,13 @@ CREATE TABLE IF NOT EXISTS anchor_state (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS otc_requests (             -- asks to sell in the buyback (otc.py)
+    wallet       TEXT PRIMARY KEY,                    -- lowercase 0x...
+    amount       TEXT NOT NULL,                       -- whole $MEMORIA asked for
+    signed_at    INTEGER NOT NULL,
+    signature    TEXT NOT NULL,                       -- the wallet's personal_sign
+    requested_at TEXT NOT NULL
+);
 """
 
 MEMORY_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence", "note",

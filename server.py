@@ -47,6 +47,7 @@ import demo  # noqa: E402
 import identity  # noqa: E402
 import limits  # noqa: E402
 import memoria  # noqa: E402
+import otc  # noqa: E402
 import paths  # noqa: E402
 import signup  # noqa: E402
 import viewer  # noqa: E402
@@ -804,6 +805,8 @@ def build_app():
             return await x402pay.app(scope, receive, send)  # (off unless MEMORIA_X402=on)
         if scope["type"] == "http" and anchors.handles(scope["path"]):
             return await anchors.app(scope, receive, send)  # (public, read-only)
+        if scope["type"] == "http" and otc.handles(scope["path"]):
+            return await otc.app(scope, receive, send)  # (the website's /otc page)
         if scope["type"] == "http" and viewer.handles(scope["path"]):
             return await viewer.app(scope, receive, send)  # (checks its own API key)
         return await agents_app(scope, receive, send)
