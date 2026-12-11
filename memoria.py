@@ -965,11 +965,14 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
             _sign(mem, who)  # the ID is part of what's signed
         else:
             raise MemoriaError("Could not save the memory just now. Please try again.")
-        anchors.record("version", mem, _signed_content(mem))  # (only when anchoring is on)
+        leaf = anchors.record("version", mem, _signed_content(mem))  # (only when it's on)
+        recorded["receipt"] = _save_receipt(mem, leaf)
+    recorded = {}
     await _locked(in_database)
     _log(who, "save", memory_id=mem["id"], topic=mem["topic"])
     _kick()
     out = _public(mem)
+    out["receipt"] = recorded.get("receipt")
     if secret_warning:
         out["secret_warning"] = secret_warning
     return out
@@ -1478,16 +1481,60 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
         else:
             _mark_changed(mem)  # the background worker updates it in Cognee
         db.put_memory(mem)
-        anchors.record("version", mem, _signed_content(mem))  # (only when anchoring is on)
+        leaf = anchors.record("version", mem, _signed_content(mem))  # (only when it's on)
+        recorded["receipt"] = _save_receipt(mem, leaf)
         return mem
+    recorded = {}
     mem = await _locked(in_database)
     _log(who, "update", memory_id=memory_id)
     _kick()
     out = _public(mem)
     out["previous_note"] = mem["history"][-1]["note"]
+    out["receipt"] = recorded.get("receipt")
     if secret_warning:
         out["secret_warning"] = secret_warning
     return out
+
+
+def _version_receipt(mem: dict, version: int, salt: str | None = None) -> dict:
+    """The receipt for one version of this memory (anchors.receipt). The current version's
+    signed bytes and Memoria's signature are included; an older version's aren't kept, so
+    its receipt has only the leaf, the proof and the wallet signature, if it had one."""
+    if version == len(mem.get("history") or []) + 1:
+        return anchors.receipt(mem["id"], version, _signed_content(mem), mem.get("signature"),
+                               mem.get("wallet_signature"), salt)
+    old = mem["history"][version - 1]
+    return anchors.receipt(mem["id"], version, None, None, old.get("wallet_signature"))
+
+
+def _save_receipt(mem: dict, leaf: dict | None) -> dict | None:
+    """The receipt returned by a save or update, made right after the write (in the same
+    worker thread). The memory is already written then, so a receipt that can't be made
+    never fails the save (get_receipt makes it again)."""
+    try:
+        return _version_receipt(mem, len(mem.get("history") or []) + 1,
+                                (leaf or {}).get("salt"))
+    except Exception as e:
+        print(f"Memoria: no receipt for {mem['id']}: {e}", file=sys.stderr)
+        return None
+
+
+async def get_receipt(agent_id: str, memory_id: str, version: int | None = None,
+                      account: str = LOCAL) -> dict:
+    """A memory version's receipt, with its Merkle proof and on-chain transaction once its
+    hourly batch is built and posted. For any agent that may read the memory."""
+    agent_id = await asyncio.to_thread(check_agent, agent_id, account)
+    memory_id = _require(memory_id, "memory_id")
+
+    def read():
+        mem = _readable(memory_id, agent_id, account, "get a receipt for")
+        current = len(mem.get("history") or []) + 1
+        wanted = current if version is None else version
+        if isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= current:
+            raise MemoriaError(f"version must be a whole number from 1 to {current} (this "
+                               f"memory's versions); leave it out for the current one.")
+        return _version_receipt(mem, wanted)
+    return await asyncio.to_thread(read)
 
 
 async def share_memory(agent_id: str, memory_id: str, visibility: str,

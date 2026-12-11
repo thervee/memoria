@@ -207,28 +207,33 @@ def _version(mem: dict) -> int:
 
 
 def _insert(conn, kind: str, mem: dict, content: bytes, wallet_signature="",
-            at: str | None = None) -> None:
+            at: str | None = None) -> dict:
+    leaf = {"kind": kind, "memory_id": mem["id"], "version": _version(mem),
+            "content_sha256": sha256(content).hexdigest(),
+            "server_signature": _signature(mem.get("signature")),
+            "wallet_signature": _signature(wallet_signature),
+            "salt": "0x" + secrets.token_hex(32), "recorded_at": at or _now()}
     conn.execute(
         "INSERT INTO anchor_leaves (kind, memory_id, version, content_sha256, server_signature,"
         " wallet_signature, salt, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (kind, mem["id"], _version(mem), sha256(content).hexdigest(),
-         _signature(mem.get("signature")), _signature(wallet_signature), "0x" +
-         secrets.token_hex(32), at or _now()))
+        tuple(leaf.values()))
+    return leaf
 
 
-def record(kind: str, mem: dict, content: bytes, wallet_signature=None) -> None:
+def record(kind: str, mem: dict, content: bytes, wallet_signature=None) -> dict | None:
     """Record one change for the next batch: a new version ("version", from a save or update),
     a "delete" (of this, the memory's last version) or a "restore". Does nothing while
     anchoring is off or before the genesis batch. Call it while holding Memoria's write lock,
-    right after the change is written."""
+    right after the change is written. Returns the change as recorded (its salt finds it
+    again for a receipt), or None when nothing was recorded."""
     if kind not in LEAF_KINDS[1:]:
         raise ValueError(f"unknown change {kind!r}")
     if mode() == "off" or not started():
-        return
+        return None
     if wallet_signature is None:
         wallet_signature = mem.get("wallet_signature")
     with db._lock:  # (one INSERT: part of the caller's transaction, if it has one open)
-        _insert(db.connection(), kind, mem, content, wallet_signature)
+        return _insert(db.connection(), kind, mem, content, wallet_signature)
 
 
 def genesis(memories: list[dict], content) -> int | None:
@@ -735,6 +740,109 @@ async def app(scope, receive, send) -> None:
     if detail is None:
         return await signup._answer(send, 404, signup._error(f"No batch {number}."), cors)
     return await signup._answer(send, 200, detail, cors)
+
+
+# ---------- receipts (checked by receipts.py, without Memoria) ----------
+
+RECEIPT_TYPE = "memoria-receipt"
+RECEIPT_VERSION = 1
+STATUS_DETAIL = {
+    "anchoring_off": "Anchoring is off on this Memoria, so this version isn't put on chain. "
+                     "The signatures can still be checked.",
+    "not_recorded": "This version was written before anchoring started, so it has no leaf. "
+                    "The signatures can still be checked.",
+    "waiting_for_batch": "Recorded. It goes into the next hourly batch (built a few minutes "
+                         "past each hour, UTC); call get_receipt after that for its proof.",
+    "batched": "In a batch with its Merkle proof, but the batch's root isn't on chain yet. "
+               "Call get_receipt again later for the transaction.",
+    "anchored": "On chain: the batch's Merkle root is posted in the transaction below.",
+}
+
+
+def _leaf_row(memory_id: str, version: int, salt: str | None = None,
+              content_sha256: str | None = None):
+    """The change recorded for this version of a memory (never its delete): by salt when
+    given, else the first one with this content, else the first for this version."""
+    if salt:
+        rows = db.query("SELECT * FROM anchor_leaves WHERE salt = ?", (salt,))
+        return rows[0] if rows else None
+    rows = db.query("SELECT * FROM anchor_leaves WHERE memory_id = ? AND version = ? AND "
+                    "kind != 'delete' ORDER BY id", (memory_id, version))
+    for row in rows:
+        if content_sha256 is None or row["content_sha256"] == content_sha256:
+            return row
+    return None
+
+
+def _anchor_part(row) -> dict:
+    """The batch, Merkle proof and on-chain posts for a leaf that's in a batch."""
+    b = dict(db.query("SELECT * FROM anchor_batches WHERE batch = ?", (row["batch"],))[0])
+    leaves = [r["leaf_hash"] for r in db.query(
+        "SELECT leaf_hash FROM anchor_leaves WHERE batch = ? ORDER BY seq", (row["batch"],))]
+    index = row["seq"] - b["first_seq"]
+    networks = {n["network"]: n for n in settings()["networks"]}
+    posts = []
+    for p in db.query("SELECT * FROM anchor_posts WHERE batch = ? ORDER BY network",
+                      (row["batch"],)):
+        label, chain_id, _rpc, _explorer_url = NETWORKS.get(p["network"], (p["network"], None,
+                                                                            None, None))
+        posts.append({"network": p["network"], "label": label, "chain_id": chain_id,
+                      "contract": (networks.get(p["network"]) or {}).get("contract"),
+                      "status": p["status"], "tx": p["tx_hash"], "block": p["block"],
+                      "explorer": _explorer(p["network"], p["tx_hash"])})
+    return {"batch": b["batch"], "root": b["root"], "previous_root": b["previous_root"],
+            "first_seq": b["first_seq"], "last_seq": b["last_seq"], "count": b["count"],
+            "index": index, "proof": merkle_proof(leaves, index), "posts": posts}
+
+
+def receipt(memory_id: str, version: int, content: bytes | None, server_signature,
+            wallet_signature, salt: str | None = None) -> dict:
+    """A receipt for one version of a memory: everything needed to check it later without
+    Memoria (see receipts.py). content is the exact signed bytes (None when they can't be
+    rebuilt, for an older version); server_signature is Memoria's signature dict and
+    wallet_signature the stored wallet signature, if any."""
+    content_sha = sha256(content).hexdigest() if content is not None else None
+    row = _leaf_row(memory_id, version, salt, content_sha)
+    leaf, anchor = None, None
+    if row is None:
+        status = "anchoring_off" if mode() == "off" else "not_recorded"
+    else:
+        data = leaf_data(row)
+        leaf = {"salt": row["salt"], "data": data, "hash": row["leaf_hash"]}
+        if row["batch"] is None:
+            status = "waiting_for_batch"
+        else:
+            anchor = _anchor_part(row)
+            status = ("anchored" if any(p["status"] == "posted" for p in anchor["posts"])
+                      else "batched")
+    wallet = wallet_signature if isinstance(wallet_signature, dict) else None
+    return {
+        "type": RECEIPT_TYPE,
+        "receipt_version": RECEIPT_VERSION,
+        "memory_id": memory_id,
+        "version": version,
+        "status": status,
+        "status_detail": STATUS_DETAIL[status] + (
+            " Posting on chain is off here (dry run)." if status == "batched"
+            and mode() == "dry-run" else ""),
+        # The exact bytes Memoria signed, as UTF-8 text. None: not kept for older versions
+        # (use the receipt saved when that version was written).
+        "signed_content": content.decode("utf-8") if content is not None else None,
+        "content_sha256": content_sha or (row["content_sha256"] if row is not None else None),
+        "server_signature": ({k: server_signature.get(k) for k in
+                              ("algorithm", "signed_by", "public_key", "signature",
+                               "signed_at")} if isinstance(server_signature, dict) else None),
+        "wallet_signature": ({k: wallet.get(k) for k in ("address", "signature",
+                                                          "typed_data")} if wallet else None),
+        # The leaf's inputs (salt and data) and its hash, once it has its sequence number.
+        "leaf": leaf,
+        # The batch, the Merkle proof from the leaf to its root and the root's on-chain posts.
+        "anchor": anchor,
+        "how_to_verify": "Keep this receipt. Check it without Memoria with "
+                         "`python receipts.py verify <file>` or `memoria-agent receipt verify "
+                         "<file>`: the content hash, the signatures, the leaf, the Merkle "
+                         "proof and the root on chain.",
+    }
 
 
 # ---------- for the owner, by hand ----------

@@ -29,6 +29,7 @@ Start it with start_memoria.bat (or: .venv\\Scripts\\python.exe server.py).
 """
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -527,6 +528,25 @@ async def get_outcomes(memory_id: str, ctx: Context) -> dict:
 
 
 @mcp.tool()
+async def get_receipt(memory_id: str, ctx: Context, version: int | None = None) -> dict:
+    """A memory version's receipt: its exact signed content and hash, Memoria's signature,
+    your wallet signature (if you signed it), and, once its hourly batch is built and posted,
+    the Merkle proof, batch, root, anchor contract and the transaction on chain.
+
+    save_memory and update_memory already return a receipt: keep it, then fetch this after
+    the next hourly batch to add the proof. Anyone can check a receipt without Memoria
+    (receipts.py, or `memoria-agent receipt verify`). Only for memories you can read.
+    Free: it uses no billing actions.
+
+    Args:
+        memory_id: The memory's ID, from save_memory, find_memory or list_memories.
+        version: Optional: which version (1 is the first). Left out: the current one.
+    """
+    agent_id, account = _writer(ctx)
+    return await _run(memoria.get_receipt(agent_id, memory_id, version, account=account))
+
+
+@mcp.tool()
 async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context,
                         confidence: str | None = None, topic: str | None = None,
                         valid_until: str | None = None, project: str | None = None,
@@ -732,7 +752,7 @@ async def get_balance(ctx: Context) -> dict:
     """How many actions your account has left (also shown as credits), its linked wallets,
     how to pay, and what costs an action. save_memory, update_memory, find_memory,
     list_memories and get_outcomes each use 1 action; record_outcome, share_memory,
-    delete_memory, get_balance, wallet_challenge, link_wallet and claim_payment are free.
+    delete_memory, get_receipt, get_balance, wallet_challenge, link_wallet and claim_payment are free.
     """
     agent_id, account = _payer(ctx)
     return await _noted(account, await _billing(lambda: billing.balance(account, agent_id)))
@@ -771,9 +791,40 @@ async def health(scope, receive, send) -> None:
     await send({"type": "http.response.body", "body": json.dumps(body).encode()})
 
 
+RECEIPT_PATH = re.compile(r"/receipts/([^/?#]{1,200})")
+
+
+async def receipts_http(scope, receive, send) -> None:
+    """GET /receipts/<memory_id>?version=N: what get_receipt returns, for scripts. Behind the
+    same login as /mcp (an API key or login pass), and free."""
+    import signup
+    headers = {k.decode().lower(): v.decode(errors="replace") for k, v in scope["headers"]}
+    agent_id, account = headers.get(AGENT_HEADER, ""), headers.get(ACCOUNT_HEADER, "")
+    if scope["method"] != "GET":
+        return await signup._answer(send, 405, signup._error("Use GET."))
+    if not agent_id or not account or demo.is_read_only(account):
+        return await signup._answer(send, 403, signup._error(
+            "Use your own API key (the demo key can only use find_memory)."))
+    query = scope.get("query_string", b"").decode(errors="replace")
+    version = None
+    if query:
+        match = re.fullmatch(r"version=(\d{1,9})", query)
+        if not match:
+            return await signup._answer(send, 400, signup._error(
+                "The only option is ?version=N (a whole number)."))
+        version = int(match.group(1))
+    memory_id = RECEIPT_PATH.fullmatch(scope["path"]).group(1)
+    try:
+        receipt = await memoria.get_receipt(agent_id, memory_id, version, account=account)
+    except memoria.MemoriaError as e:
+        return await signup._answer(send, 404, signup._error(str(e)))
+    return await signup._answer(send, 200, receipt)
+
+
 def build_app():
     """The whole of Memoria: the agents' server, the dashboard and sign-up, at one address."""
     agents_app = LoginCheck(mcp.streamable_http_app(host=HOST))
+    receipts_app = LoginCheck(receipts_http)
 
     async def memoria_app(scope, receive, send):
         """Send each address to the right part of Memoria."""
@@ -807,6 +858,8 @@ def build_app():
             return await anchors.app(scope, receive, send)  # (public, read-only)
         if scope["type"] == "http" and otc.handles(scope["path"]):
             return await otc.app(scope, receive, send)  # (the website's /otc page)
+        if scope["type"] == "http" and RECEIPT_PATH.fullmatch(scope["path"]):
+            return await receipts_app(scope, receive, send)  # (needs a login, like /mcp)
         if scope["type"] == "http" and viewer.handles(scope["path"]):
             return await viewer.app(scope, receive, send)  # (checks its own API key)
         return await agents_app(scope, receive, send)

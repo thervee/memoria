@@ -63,7 +63,7 @@ def test_all_memory_tools_are_offered():
     assert names == {"save_memory", "find_memory", "list_memories", "update_memory",
                      "share_memory", "delete_memory", "record_outcome", "get_outcomes",
                      "export_memories", "restore_memories", "list_projects",
-                     "list_word_search_topics", "set_word_search_topics"}
+                     "list_word_search_topics", "set_word_search_topics", "get_receipt"}
 
 
 EXPECTED_AUTO_USE = (

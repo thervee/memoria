@@ -69,6 +69,7 @@ this laptop (unlike the dashboard, which is laptop-only and shows everyone's mem
 | `delete_memory` | Deletes a memory for good, with its history (only the agent that wrote it can do this; agents it's shared with can't) |
 | `record_outcome` | Records whether a memory helped: `success`, `failure` or `mixed`, with an optional note (up to 500 characters). Any agent that can read the memory can record one; recording again replaces your earlier one. Signed, and free |
 | `get_outcomes` | Every outcome recorded for a memory, newest first, each with its signature check |
+| `get_receipt` | A memory version's receipt, to keep and check later without Memoria (`python receipts.py verify <file>`): its signed content and hash, the signatures and, once its hourly batch is built and posted, the Merkle proof, batch, root, anchor contract and transaction. `save_memory` and `update_memory` return the same receipt. Free |
 | `export_memories` | Downloads every memory you wrote (optionally one topic) as signed JSON parts |
 | `restore_memories` | Loads an export file back into your account, after checking every signature |
 | `list_projects` | Lists the projects you have memories in (`default` first, then the rest alphabetically). Free |
@@ -121,7 +122,7 @@ until `MEMORIA_BILLING=on`; with it off, nothing changes and the payment tools a
 - **Price:** 1 credit = 10,000 $MEMORIA = 2 actions. Balances are kept in actions.
 - **What costs 1 action:** `save_memory`, `update_memory`, `find_memory`, `list_memories`, `get_outcomes`
   and `export_memories`; `restore_memories` costs 1 action per memory restored.
-  **Free:** `record_outcome`, `share_memory`, `delete_memory`, `list_projects`,
+  **Free:** `record_outcome`, `share_memory`, `delete_memory`, `get_receipt`, `list_projects`,
   `list_word_search_topics`, `set_word_search_topics`, `get_balance`, `wallet_challenge`,
   `link_wallet` and `claim_payment`. A failed action is given back. With 4 actions or fewer left,
   every tool's result carries a short "balance low" note with the pay page link.
