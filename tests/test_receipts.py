@@ -6,6 +6,7 @@ chain or uses a real wallet: every key is a throwaway made for the test."""
 import asyncio
 import copy
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from eth_account import Account
@@ -17,12 +18,18 @@ import memoria as m
 import receipts
 import server
 from memoria_client import Memoria
-from test_anchors import SOON, anchor_settings, begin, chain, deployed  # noqa: F401
+from test_anchors import anchor_settings, begin, chain, deployed  # noqa: F401
 from test_wallet_signatures import content, link, sign
 
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def soon():
+    """Past the current hour, worked out when the test runs (not when it's loaded), so a
+    run that crosses the hour still puts this test's changes in the batch."""
+    return datetime.now(timezone.utc) + timedelta(hours=1, minutes=1)
 
 
 def save(note="ETH broke 3,000.", agent="alice", **extra):
@@ -93,7 +100,7 @@ def test_a_save_receipt_holds_the_leaf_waiting_for_its_batch(dry):
 
 def test_after_the_batch_get_receipt_adds_the_proof(dry):
     saves = [save(f"Note {i}.") for i in range(5)]
-    anchors.build_batches(SOON)
+    anchors.build_batches(soon())
     for saved in saves:
         r = run(m.get_receipt("alice", saved["memory_id"]))
         assert r["status"] == "batched" and "dry run" in r["status_detail"]
@@ -113,7 +120,7 @@ def test_an_update_returns_the_new_versions_receipt_and_old_versions_keep_theirs
     updated = run(m.update_memory("alice", saved["memory_id"], "ETH broke 3,100.", "newer"))
     assert updated["receipt"]["version"] == 2
     assert check(updated["receipt"])["ok"]
-    anchors.build_batches(SOON)
+    anchors.build_batches(soon())
     old = run(m.get_receipt("alice", saved["memory_id"], 1))
     assert old["version"] == 1 and old["signed_content"] is None
     assert old["leaf"]["salt"] == saved["receipt"]["leaf"]["salt"]
@@ -135,7 +142,7 @@ def test_a_wallet_signed_memory_has_the_wallet_signature_in_its_receipt(dry):
     r = saved["receipt"]
     assert r["wallet_signature"]["address"] == w.address.lower()
     assert r["leaf"]["data"]["wallet_signature"] == r["wallet_signature"]["signature"].lower()
-    anchors.build_batches(SOON)
+    anchors.build_batches(soon())
     result = check(run(m.get_receipt("alice", saved["memory_id"])))
     assert result["ok"] and names(result) == ["content", "memoria", "wallet", "leaf", "proof"]
     assert w.address.lower() in result["checks"][2]["detail"]
@@ -169,7 +176,7 @@ def batched(dry):
     link(w)
     saves = [save(f"Note {i}.") for i in range(3)]
     saved = save(wallet_signature=sign(w, content()))
-    anchors.build_batches(SOON)
+    anchors.build_batches(soon())
     assert saves
     return run(m.get_receipt("alice", saved["memory_id"]))
 
@@ -220,7 +227,7 @@ def test_an_anchored_receipt_is_checked_against_the_chain(store, chain, monkeypa
     begin()
     saved = save()
     assert saved["receipt"]["status"] == "waiting_for_batch"
-    anchors.build_batches(SOON)
+    anchors.build_batches(soon())
     run(anchors.post_pending())
     r = run(m.get_receipt("alice", saved["memory_id"]))
     assert r["status"] == "anchored"
@@ -317,7 +324,7 @@ def test_a_post_without_its_transaction_is_found_by_its_event(store, chain, monk
     deployed(chain, monkeypatch)
     begin()
     saved = save()
-    anchors.build_batches(SOON)
+    anchors.build_batches(soon())
     run(anchors.post_pending())
     r = run(m.get_receipt("alice", saved["memory_id"]))
     tx = r["anchor"]["posts"][0].pop("tx")

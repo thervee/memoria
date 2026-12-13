@@ -493,11 +493,15 @@ def link_wallet(account: str, agent: str, address: str, signature: str) -> dict:
                            "challenge, so the wallet wasn't linked. Call wallet_challenge "
                            "again and sign its exact message with that wallet.")
     with db.transaction() as conn:
-        owner = conn.execute("SELECT account FROM wallets WHERE address = ?",
+        owner = conn.execute("SELECT account, agent FROM wallets WHERE address = ?",
                              (address.lower(),)).fetchone()
         if owner and owner["account"] != account:
             raise BillingError("That wallet is already linked to another Memoria account. "
                                "A wallet can belong to only one account.")
+        if owner and owner["agent"] != agent:
+            raise BillingError(f"This wallet is already linked to agent '{owner['agent']}' in "
+                               "your account. Wallet-signed memories need the agent that "
+                               "linked it.")
         if owner is None:
             conn.execute("INSERT INTO wallets (address, account, agent, linked_at) "
                          "VALUES (?, ?, ?, ?)", (address.lower(), account, agent, now))

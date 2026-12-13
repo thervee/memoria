@@ -154,8 +154,20 @@ def test_a_wallet_can_belong_to_only_one_account(on):
     wallet = link("acme")
     with pytest.raises(billing.BillingError, match="another Memoria account"):
         link("globex", wallet=wallet)
-    link("acme", "analyst", wallet=wallet)  # the same account again is fine
+    link("acme", wallet=wallet)  # the same agent again is fine
     assert billing.wallets_of("globex") == []
+
+
+def test_a_wallet_can_belong_to_only_one_agent_in_an_account(on):
+    wallet = link("acme", "trader")
+    with pytest.raises(billing.BillingError) as refused:
+        link("acme", "analyst", wallet=wallet)
+    assert str(refused.value) == (
+        "This wallet is already linked to agent 'trader' in your account. Wallet-signed "
+        "memories need the agent that linked it.")
+    assert db.query("SELECT agent FROM wallets WHERE address = ?",
+                    (wallet.address.lower(),))[0]["agent"] == "trader"
+    link("acme", "trader", wallet=wallet)  # re-linking by the same agent still works
 
 
 @pytest.mark.parametrize("address, signature, error", [
