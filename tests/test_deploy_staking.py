@@ -114,7 +114,6 @@ def test_a_dry_run_shows_the_plan_and_sends_nothing(chain, wallet, capsys):
     assert chain.t.get_nonce(wallet.address) == nonce
     assert f"Deployer:       {wallet.address}" in text
     assert "Deployer ETH:   1" in text
-    assert f"Owner:          {wallet.address}" in text  # (the deployer, by default)
     assert f"Token:          {to_checksum_address(TOKEN)}" in text
     assert "Cooldown:       604800 seconds" in text
     assert "Estimated gas:" in text and "Estimated cost:" in text and " ETH" in text
@@ -126,24 +125,12 @@ def test_send_deploys_after_the_word_deploy_and_reads_it_back(chain, wallet, cap
     assert code == 0 and len(asked) == 1 and len(chain.sent) == 1
     contract = text.split("Deployed MemoriaStaking at ")[1].split()[0]
     assert chain.read(contract, "token()", "address").lower() == TOKEN
-    assert chain.read(contract, "owner()", "address") == wallet.address
     assert chain.read(contract, "cooldown()", "uint256") == 604800
-    args = encode(["address", "address", "uint256"],
-                  [to_checksum_address(TOKEN), wallet.address, 604800]).hex()
-    assert f"Constructor arguments (for verification): {args}" in text
+    args = encode(["address"], [to_checksum_address(TOKEN)]).hex()  # (the token, only)
+    assert f"Constructor arguments (for verification): {args}\n" in text
     assert f"https://robinhoodchain.blockscout.com/address/{contract}" in text
     assert f"Set MEMORIA_STAKING_CONTRACT={contract} in Railway" in text
     assert "Transaction:    0x" in text
-
-
-def test_the_owner_can_be_another_address(chain, wallet, capsys):
-    owner = Account.create().address
-    code, text, _ = run(["--send"], key_of(wallet), capsys, MEMORIA_STAKING_OWNER=owner)
-    assert code == 0 and f"Owner:          {owner}" in text
-    contract = text.split("Deployed MemoriaStaking at ")[1].split()[0]
-    assert chain.read(contract, "owner()", "address") == owner
-    code, text, _ = run([], key_of(wallet), capsys, MEMORIA_STAKING_OWNER="not-an-address")
-    assert code == 1 and "MEMORIA_STAKING_OWNER isn't an address" in text
 
 
 @pytest.mark.parametrize("answer", ["", "yes", "Deploy it", "y"])

@@ -27,7 +27,7 @@ class Chain:
     def __init__(self):
         self.tester = EthereumTester(PyEVMBackend())
         self.w3 = Web3(EthereumTesterProvider(self.tester))
-        self.deployer, self.owner, self.alice, self.bob, self.carol = self.w3.eth.accounts[:5]
+        self.deployer, self.alice, self.bob, self.carol = self.w3.eth.accounts[:4]
 
     def deploy(self, name, *args):
         a = artifact(name)
@@ -74,7 +74,7 @@ def reverts(fn, sender, error):
 def c():
     chain = Chain()
     chain.token = chain.deploy("test/TestToken", "Memoria", "MEMORIA", 18)
-    chain.staking = chain.deploy("MemoriaStaking", chain.token.address, chain.owner, 7 * DAY)
+    chain.staking = chain.deploy("MemoriaStaking", chain.token.address)
     for who in (chain.alice, chain.bob, chain.carol):
         chain.send(chain.token.functions.mint(who, 1_000_000 * E18), chain.deployer)
         chain.send(chain.token.functions.approve(chain.staking.address, 2 ** 256 - 1), who)
@@ -119,30 +119,16 @@ def test_the_standard_input_is_the_source_and_settings_of_the_build():
 
 def test_the_constructor(c):
     s = c.staking.functions
-    assert s.token().call() == c.token.address and s.owner().call() == c.owner
-    assert s.cooldown().call() == 7 * DAY
-    assert s.MIN_COOLDOWN().call() == DAY and s.MAX_COOLDOWN().call() == 30 * DAY
+    assert s.token().call() == c.token.address
+    assert s.cooldown().call() == 7 * DAY == 604800
     assert s.MAX_REQUESTS().call() == 20
     assert s.totalStaked().call() == 0 and s.totalPending().call() == 0
 
 
-@pytest.mark.parametrize("args, error", [
-    (lambda c: (ZERO, c.owner, 7 * DAY), "ZeroAddress()"),
-    (lambda c: (c.token.address, ZERO, 7 * DAY), "OwnableInvalidOwner(address)"),
-    (lambda c: (c.token.address, c.owner, DAY - 1), "CooldownOutOfRange(uint256)"),
-    (lambda c: (c.token.address, c.owner, 30 * DAY + 1), "CooldownOutOfRange(uint256)"),
-    (lambda c: (c.token.address, c.owner, 0), "CooldownOutOfRange(uint256)"),
-])
-def test_the_constructor_refuses_bad_arguments(c, args, error):
+def test_the_constructor_refuses_the_zero_address(c):
     a = artifact("MemoriaStaking")
     factory = c.w3.eth.contract(abi=a["abi"], bytecode=a["bytecode"])
-    reverts(factory.constructor(*args(c)), c.deployer, error)
-
-
-@pytest.mark.parametrize("cooldown", [DAY, 30 * DAY])
-def test_the_cooldown_limits_themselves_are_allowed(c, cooldown):
-    other = c.deploy("MemoriaStaking", c.token.address, c.owner, cooldown)
-    assert other.functions.cooldown().call() == cooldown
+    reverts(factory.constructor(ZERO), c.deployer, "ZeroAddress()")
 
 
 # ---------- staking ----------
@@ -289,84 +275,50 @@ def test_positionOf(c):
     assert s.positionOf(c.alice).call() == [75 * E18, 0, 0, 0]
 
 
-# ---------- the owner ----------
+# ---------- no admin ----------
 
-def test_setCooldown_inside_and_outside_the_limits(c):
-    s = c.staking.functions
-    for bad in (0, DAY - 1, 30 * DAY + 1):
-        reverts(s.setCooldown(bad), c.owner, "CooldownOutOfRange(uint256)")
-    for good in (DAY, 30 * DAY, 3 * DAY):
-        receipt = c.send(s.setCooldown(good), c.owner)
-        assert events(c, "CooldownSet", receipt) == [{"cooldown": good}]
-        assert s.cooldown().call() == good
-
-
-def test_a_new_cooldown_does_not_change_requests_already_made(c):
-    s = c.staking.functions
-    c.send(s.stake(10 * E18), c.alice)
-    c.send(s.requestUnstake(4 * E18), c.alice)
-    old = c.now() + 7 * DAY
-    c.send(s.setCooldown(30 * DAY), c.owner)
-    assert s.requestsOf(c.alice).call() == [(4 * E18, old)]
-    c.send(s.requestUnstake(6 * E18), c.alice)
-    new = c.now() + 30 * DAY
-    assert s.requestsOf(c.alice).call() == [(4 * E18, old), (6 * E18, new)]
-    c.send(s.setCooldown(DAY), c.owner)  # (shorter: the 30-day request still waits)
-    c.move_clock_to(old)
-    receipt = c.send(s.withdraw(), c.alice)
-    assert events(c, "Withdrawn", receipt)[0]["amount"] == 4 * E18
-    assert s.requestsOf(c.alice).call() == [(6 * E18, new)]
-
-
-def test_only_the_owner_can_setCooldown(c):
-    for who in (c.alice, c.deployer):
-        reverts(c.staking.functions.setCooldown(DAY), who, "OwnableUnauthorizedAccount(address)")
-
-
-def test_ownership_moves_in_two_steps(c):
-    s = c.staking.functions
-    c.send(s.transferOwnership(c.bob), c.owner)
-    assert s.owner().call() == c.owner and s.pendingOwner().call() == c.bob
-    reverts(s.acceptOwnership(), c.alice, "OwnableUnauthorizedAccount(address)")
-    c.send(s.acceptOwnership(), c.bob)
-    assert s.owner().call() == c.bob
-    reverts(s.setCooldown(DAY), c.owner, "OwnableUnauthorizedAccount(address)")
-    c.send(s.renounceOwnership(), c.bob)
-    assert s.owner().call() == ZERO
-
-
-def _example(kind, c):
-    return {"uint256": DAY, "address": c.alice, "address[]": [c.alice]}[kind]
-
-
-def test_no_owner_function_moves_tokens(c):
-    """Every function that changes state, called by someone who isn't the owner: the ones
-    refused for that reason are the owner's, and they are only these four."""
+def test_no_function_changes_the_cooldown_or_moves_another_persons_tokens(c):
+    """The only functions that change anything are a holder's own three, none of them takes
+    another wallet's address, and calling them all (as the deployer, and as another holder)
+    changes neither the cooldown nor anything of alice's."""
     s = c.staking
-    c.send(s.functions.stake(10 * E18), c.alice)  # (tokens are there to be taken, if any could)
-    writes = [f for f in s.abi
-              if f["type"] == "function" and f["stateMutability"] not in ("view", "pure")]
-    owner_only = []
-    for f in writes:
-        fn = s.get_function_by_name(f["name"])(*[_example(i["type"], c) for i in f["inputs"]])
-        try:
-            reverts(fn, c.carol, "OwnableUnauthorizedAccount(address)")
-            owner_only.append(f["name"])
-        except (AssertionError, pytest.fail.Exception):  # (refused for another reason, or not)
-            pass
-    assert sorted(owner_only) == ["acceptOwnership", "renounceOwnership", "setCooldown",
-                                  "transferOwnership"]
-    # (and every state-changing function is one of those or a holder's own)
-    assert sorted(f["name"] for f in writes) == sorted(
-        owner_only + ["requestUnstake", "stake", "withdraw"])
-    # The owner's own calls move no tokens.
-    held = balance(c, s.address)
-    c.send(s.functions.setCooldown(2 * DAY), c.owner)
-    c.send(s.functions.transferOwnership(c.bob), c.owner)
-    c.send(s.functions.acceptOwnership(), c.bob)
-    c.send(s.functions.renounceOwnership(), c.bob)
-    assert balance(c, s.address) == held and balance(c, c.owner) == 0
-    assert s.functions.stakedOf(c.alice).call() == 10 * E18
+    functions = {f["name"]: f for f in s.abi if f["type"] == "function"}
+    writes = {name: [i["type"] for i in f["inputs"]] for name, f in functions.items()
+              if f["stateMutability"] not in ("view", "pure")}
+    assert writes == {"stake": ["uint256"], "requestUnstake": ["uint256"], "withdraw": []}
+    assert not any(f["type"] in ("fallback", "receive") for f in s.abi)
+    for gone in ("owner", "pendingOwner", "transferOwnership", "acceptOwnership",
+                 "renounceOwnership", "setCooldown"):
+        assert gone not in functions
+
+    # Alice has an active stake, an unlocked request and one still waiting.
+    c.send(s.functions.stake(100 * E18), c.alice)
+    c.send(s.functions.requestUnstake(10 * E18), c.alice)
+    c.move_clock_to(c.now() + 7 * DAY)
+    c.send(s.functions.requestUnstake(20 * E18), c.alice)
+
+    def alices():
+        return (s.functions.stakedOf(c.alice).call(), s.functions.requestsOf(c.alice).call(),
+                s.functions.positionOf(c.alice).call(), balance(c, c.alice))
+    before = alices()
+    assert before[2][:3] == [70 * E18, 30 * E18, 10 * E18]
+
+    c.send(c.token.functions.mint(c.deployer, 10 * E18), c.deployer)
+    c.send(c.token.functions.approve(s.address, 2 ** 256 - 1), c.deployer)
+    for who in (c.deployer, c.bob):
+        had = balance(c, who)
+        reverts(s.functions.requestUnstake(1), who, "NotEnoughStaked(uint256)")
+        reverts(s.functions.withdraw(), who, "NothingToWithdraw()")
+        c.send(s.functions.stake(5 * E18), who)
+        reverts(s.functions.requestUnstake(5 * E18 + 1), who, "NotEnoughStaked(uint256)")
+        c.send(s.functions.requestUnstake(5 * E18), who)
+        c.move_clock_to(c.now() + 7 * DAY)
+        c.send(s.functions.withdraw(), who)
+        assert balance(c, who) == had  # (their own back, and nothing more)
+        assert s.functions.cooldown().call() == 7 * DAY
+    after = alices()
+    assert (after[0], after[1], after[3]) == (before[0], before[1], before[3])
+    assert balance(c, s.address) == 100 * E18
 
 
 # ---------- the balance ----------

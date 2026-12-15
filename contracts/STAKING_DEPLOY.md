@@ -24,16 +24,15 @@ Every test should pass. (`.venv\Scripts\python.exe -m pytest` runs all of Memori
    $env:MEMORIA_STAKING_DEPLOY_KEY = "..."
    ```
 
-   The contract's owner is this wallet. To make another wallet the owner, also set
-   `$env:MEMORIA_STAKING_OWNER = "0x..."`.
+   This wallet only pays the gas: it gets no special power over the contract.
 3. Run the script:
 
    ```powershell
    .venv\Scripts\python.exe contracts\deploy_staking.py
    ```
 
-4. Read what it prints: the deployer's address and ETH, the owner, the token
-   (0xc84b…bd35), the cooldown (7 days), and the estimated gas and cost. Nothing is sent.
+4. Read what it prints: the deployer's address and ETH, the token (0xc84b…bd35),
+   the cooldown (7 days), and the estimated gas and cost. Nothing is sent.
 
 The script refuses to run on any chain but Robinhood Chain (4663). It never prints the key.
 
@@ -74,7 +73,7 @@ for command-line verification tools.)
 
 ## e. First real test
 
-1. From the owner's wallet, approve the staking contract for a very small amount (for
+1. From your own wallet, approve the staking contract for a very small amount (for
    example 10 $MEMORIA), then call `stake` with it.
 2. Call `requestUnstake` with part of it (for example 4 $MEMORIA).
 3. On the explorer's **Read contract** tab, check `stakedOf` (6 left in this example) and
@@ -83,14 +82,12 @@ for command-line verification tools.)
 
 Amounts are in the token's smallest units: 10 $MEMORIA is 10 followed by 18 zeros.
 
-## f. What the owner can and cannot do
+## f. No owner or admin
 
-The owner **can**:
+The contract has no owner or admin. The cooldown is fixed at 7 days, and nobody can move, freeze or take anyone's tokens.
 
-- change the cooldown, between 1 and 30 days. It applies to new unstake requests only: a
-  request keeps the unlock time it was made with.
-- hand over ownership (two steps: the new owner must accept), or give it up.
+## g. For the app
 
-The owner **cannot** move, freeze or take anyone's tokens. There is no pause, no rescue, no
-withdrawal by the owner and no upgrade. Tokens sent straight to the contract (not through
-`stake`) count for no one and can't be recovered.
+- A wallet can have at most 20 open unstake requests. The app should warn people as they
+  approach 20: at the limit, they must withdraw an unlocked request before making another.
+- Tokens sent straight to the contract (not through Stake) cannot be recovered.

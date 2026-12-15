@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
-import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -10,16 +8,15 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 /// @title MemoriaStaking
 /// @notice Holders lock their own $MEMORIA here to raise their Memoria limits. There are no
 /// rewards. To get tokens back, a holder requests an unstake, waits out the cooldown, then
-/// withdraws. The owner can only change the cooldown for new requests (and hand over or
-/// renounce ownership): the owner can never move anyone's tokens.
+/// withdraws. The cooldown is fixed at 7 days. There is no owner or admin: nobody can change
+/// the rules, or move, freeze or take anyone else's tokens.
 /// @dev Tokens sent straight to this contract (not through stake) are not counted for anyone
 /// and cannot be recovered: there is no rescue function.
-contract MemoriaStaking is Ownable2Step, ReentrancyGuard {
+contract MemoriaStaking is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
-    /// @notice Shortest and longest cooldown the owner may set.
-    uint256 public constant MIN_COOLDOWN = 1 days;
-    uint256 public constant MAX_COOLDOWN = 30 days;
+    /// @notice Wait between an unstake request and its withdrawal: 604800 seconds, forever.
+    uint256 public constant cooldown = 7 days;
     /// @notice Most unstake requests one wallet may have open at a time (keeps withdraw cheap).
     uint256 public constant MAX_REQUESTS = 20;
 
@@ -31,8 +28,6 @@ contract MemoriaStaking is Ownable2Step, ReentrancyGuard {
 
     /// @notice $MEMORIA (18 decimals): 0xc84b411cae3b86eec20e9699256be7c43b17bd35 on Robinhood Chain.
     IERC20 public immutable token;
-    /// @notice Wait between an unstake request and its withdrawal, for new requests.
-    uint256 public cooldown;
     /// @notice Active stake of every wallet together (requests not included).
     uint256 public totalStaked;
     /// @notice Requested and not yet withdrawn, of every wallet together.
@@ -45,21 +40,16 @@ contract MemoriaStaking is Ownable2Step, ReentrancyGuard {
     event Staked(address indexed user, uint256 amount);
     event UnstakeRequested(address indexed user, uint256 amount, uint256 unlockAt);
     event Withdrawn(address indexed user, uint256 amount);
-    event CooldownSet(uint256 cooldown);
 
     error ZeroAddress();
     error ZeroAmount();
-    error CooldownOutOfRange(uint256 cooldown);
     error NotEnoughStaked(uint256 staked);
     error TooManyRequests();
     error NothingToWithdraw();
 
-    constructor(address token_, address owner_, uint256 cooldown_) Ownable(owner_) {
-        if (token_ == address(0) || owner_ == address(0)) revert ZeroAddress();
-        if (cooldown_ < MIN_COOLDOWN || cooldown_ > MAX_COOLDOWN) revert CooldownOutOfRange(cooldown_);
+    constructor(address token_) {
+        if (token_ == address(0)) revert ZeroAddress();
         token = IERC20(token_);
-        cooldown = cooldown_;
-        emit CooldownSet(cooldown_);
     }
 
     // ---------- holders ----------
@@ -78,7 +68,7 @@ contract MemoriaStaking is Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Start unstaking `amount`: it stops counting as stake now and can be withdrawn
-    /// once the cooldown (as it is now) has passed.
+    /// once the cooldown has passed.
     function requestUnstake(uint256 amount) external nonReentrant {
         if (amount == 0) revert ZeroAmount();
         uint256 mine = staked[msg.sender];
@@ -110,15 +100,6 @@ contract MemoriaStaking is Ownable2Step, ReentrancyGuard {
         totalPending -= total;
         token.safeTransfer(msg.sender, total);
         emit Withdrawn(msg.sender, total);
-    }
-
-    // ---------- the owner ----------
-
-    /// @notice Change the cooldown for new requests (requests already made keep their time).
-    function setCooldown(uint256 cooldown_) external onlyOwner {
-        if (cooldown_ < MIN_COOLDOWN || cooldown_ > MAX_COOLDOWN) revert CooldownOutOfRange(cooldown_);
-        cooldown = cooldown_;
-        emit CooldownSet(cooldown_);
     }
 
     // ---------- views ----------

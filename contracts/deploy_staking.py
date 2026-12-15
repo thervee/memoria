@@ -7,7 +7,6 @@
   MEMORIA_STAKING_DEPLOY_KEY  the deploying wallet's private key (it pays the gas). Read from
                               the environment only, and never printed, logged or saved: only
                               the wallet's address is shown.
-  MEMORIA_STAKING_OWNER       the contract's owner (default: the deploying wallet).
   MEMORIA_RPC_URL             the RPC to use (default: Robinhood Chain's public RPC).
   MEMORIA_STAKING_MAX_GWEI    the most gas price to pay, in gwei (default 1): above it the
                               script stops, so a gas spike can't run up a bill.
@@ -23,13 +22,13 @@ from decimal import Decimal
 from pathlib import Path
 
 from eth_abi import decode, encode
-from eth_utils import is_address, keccak, to_checksum_address
+from eth_utils import keccak, to_checksum_address
 
 ARTIFACT = Path(__file__).resolve().parent / "MemoriaStaking.json"
 DEFAULT_RPC = "https://rpc.mainnet.chain.robinhood.com"
 CHAIN_ID = 4663  # Robinhood Chain
 TOKEN = "0xc84b411cae3b86eec20e9699256be7c43b17bd35"  # $MEMORIA
-COOLDOWN = 7 * 24 * 60 * 60  # 604800 seconds
+COOLDOWN = 7 * 24 * 60 * 60  # 604800 seconds (fixed in the contract)
 EXPLORER = "https://robinhoodchain.blockscout.com/address/"
 DEFAULT_MAX_GWEI = 1
 RECEIPT_WAIT_SECONDS = 180
@@ -65,26 +64,21 @@ def _eth(wei: int) -> str:
     return f"{Decimal(wei) / Decimal(10 ** 18):f}"
 
 
-def constructor_args(owner: str) -> str:
-    """The ABI-encoded constructor arguments (token, owner, cooldown), as hex without 0x:
-    what the explorer asks for to verify the contract."""
-    return encode(["address", "address", "uint256"],
-                  [to_checksum_address(TOKEN), to_checksum_address(owner), COOLDOWN]).hex()
+def constructor_args() -> str:
+    """The ABI-encoded constructor argument (the token), as hex without 0x: what the explorer
+    asks for to verify the contract."""
+    return encode(["address"], [to_checksum_address(TOKEN)]).hex()
 
 
-def plan(url: str, key: str, owner: str | None = None,
-         max_gwei: float = DEFAULT_MAX_GWEI) -> dict:
+def plan(url: str, key: str, max_gwei: float = DEFAULT_MAX_GWEI) -> dict:
     """Everything about the deploy, without sending anything."""
     chain = int(rpc(url, "eth_chainId", []), 16)
     if chain != CHAIN_ID:
         raise DeployError(f"the RPC is on chain {chain}, not Robinhood Chain ({CHAIN_ID}). "
                           "Nothing was sent.")
     deployer = _address_of(key)
-    if owner and not is_address(owner):
-        raise DeployError("MEMORIA_STAKING_OWNER isn't an address.")
-    owner = to_checksum_address(owner or deployer)
     artifact = json.loads(ARTIFACT.read_text(encoding="utf-8"))
-    args = constructor_args(owner)
+    args = constructor_args()
     data = artifact["bytecode"] + args
     gas_price = int(rpc(url, "eth_gasPrice", []), 16)
     if gas_price > max_gwei * 10 ** 9:
@@ -92,7 +86,7 @@ def plan(url: str, key: str, owner: str | None = None,
                           f"({max_gwei:g}). Try again later. Nothing was sent.")
     gas = int(rpc(url, "eth_estimateGas", [{"from": deployer, "data": data}]), 16)
     balance = int(rpc(url, "eth_getBalance", [deployer, "latest"]), 16)
-    return {"chain_id": chain, "deployer": deployer, "owner": owner,
+    return {"chain_id": chain, "deployer": deployer,
             "token": to_checksum_address(TOKEN), "cooldown": COOLDOWN, "data": data,
             "constructor_args": args, "gas": gas, "gas_price": gas_price,
             "cost_wei": gas * gas_price, "balance_wei": balance}
@@ -136,12 +130,10 @@ def send(url: str, key: str, p: dict) -> dict:
     contract = to_checksum_address(receipt["contractAddress"])
 
     token = _read(url, contract, "token()", "address")
-    owner = _read(url, contract, "owner()", "address")
     cooldown = _read(url, contract, "cooldown()", "uint256")
-    if (token.lower(), owner.lower(), cooldown) != (p["token"].lower(), p["owner"].lower(),
-                                                     COOLDOWN):
-        raise DeployError(f"the contract at {contract} reads back token {token}, owner {owner}, "
-                          f"cooldown {cooldown}: not what was deployed. Don't use it.")
+    if (token.lower(), cooldown) != (p["token"].lower(), COOLDOWN):
+        raise DeployError(f"the contract at {contract} reads back token {token}, cooldown "
+                          f"{cooldown}: not what was expected. Don't use it.")
     return {"contract": contract, "tx": tx_hash}
 
 
@@ -160,10 +152,9 @@ def main(argv: list[str], env=os.environ, ask=input) -> int:
     except ValueError:
         max_gwei = DEFAULT_MAX_GWEI
     try:
-        p = plan(url, key, (env.get("MEMORIA_STAKING_OWNER") or "").strip() or None, max_gwei)
+        p = plan(url, key, max_gwei)
         print(f"Deployer:       {p['deployer']}")
         print(f"Deployer ETH:   {_eth(p['balance_wei'])}")
-        print(f"Owner:          {p['owner']}")
         print(f"Token:          {p['token']}")
         print(f"Cooldown:       {p['cooldown']} seconds (7 days)")
         print(f"Estimated gas:  {p['gas']}")
