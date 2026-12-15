@@ -81,7 +81,7 @@ def receipt(tx, asset, payer, nonce, pay_to, amount, status="0x1"):
 
 @pytest.fixture
 def x402(store, devs, monkeypatch):
-    """x402 on (test network, 0.01 USD a credit), with a fake facilitator. Billing stays off,
+    """x402 on (test network, 0.15 USD a credit), with a fake facilitator. Billing stays off,
     so accounts get no starter credits and the numbers below are only what was bought."""
     monkeypatch.setenv("MEMORIA_X402", "on")
     monkeypatch.setenv("MEMORIA_X402_PAY_TO", PAY_TO)
@@ -142,10 +142,10 @@ def test_no_payment_answers_402_with_the_x402_price(x402):
     assert body["x402Version"] == 2
     (accept,) = body["accepts"]
     assert accept["scheme"] == "exact" and accept["network"] == NETWORK
-    assert accept["amount"] == "50000"  # 5 credits x 0.01 USD = 0.05 USDC (6 decimals)
+    assert accept["amount"] == "750000"  # 5 credits x 0.15 USD = 0.75 USDC (6 decimals)
     assert accept["asset"] == USDC_BASE_SEPOLIA and accept["payTo"] == PAY_TO
     assert decode_payment_required_header(r.headers["payment-required"]).accepts[0].amount == \
-        "50000"
+        "750000"
     assert x402.settled == [] and db.query("SELECT * FROM x402_payments") == []
 
 
@@ -165,7 +165,7 @@ def test_credits_must_be_a_whole_number_from_1(x402, credits):
 def test_there_is_no_1000_credit_maximum(x402, credits):
     r = ask(client(), credits)
     assert r.status_code == 402
-    assert r.json()["accepts"][0]["amount"] == str(credits * 10_000)  # 0.01 USD = 10,000 units
+    assert r.json()["accepts"][0]["amount"] == str(credits * 150_000)  # 0.15 USD = 150,000 units
 
 
 def test_very_large_amounts_are_priced_exactly(x402, monkeypatch):
@@ -180,15 +180,15 @@ def test_very_large_amounts_are_priced_exactly(x402, monkeypatch):
 
 
 def test_a_very_large_purchase_is_paid_and_credited_exactly(x402, devs):
-    credits = 123_456_789_012_345  # about 1.2 trillion dollars at 0.01 each
+    credits = 123_456_789_012_345  # about 18.5 trillion dollars at 0.15 each
     r, _ = pay(client(), credits, Account.create(), key=devs["acme/trader"])
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["credits"] == credits and data["actions_added"] == credits * 2
-    assert data["amount"] == "1234567890123.45"  # exact, not 1.23456789012345e12
+    assert data["amount"] == "18518518351851.75"  # exact, not 1.851851835185175e13
     assert actions("acme") == credits * 2
     (paid,) = billing.payments_of("acme")
-    assert paid["amount"] == "1234567890123.45" and paid["credits"] == credits
+    assert paid["amount"] == "18518518351851.75" and paid["credits"] == credits
 
 
 @pytest.mark.parametrize("credits", [str(5 * 10 ** 18), str(10 ** 80), "9" * 5000])
@@ -211,14 +211,14 @@ def test_a_purchase_that_would_overflow_the_balance_is_refused_before_paying(x40
 
 def test_a_price_with_more_decimals_than_the_token_falls_back_to_the_default(x402, monkeypatch):
     monkeypatch.setenv("MEMORIA_X402_USD_PER_CREDIT", "0.0000001")
-    assert ask(client(), 5).json()["accepts"][0]["amount"] == "50000"  # 0.01 each
+    assert ask(client(), 5).json()["accepts"][0]["amount"] == "750000"  # 0.15 each
 
 
 def test_config_shows_it_is_on_the_network_price_and_pay_to(x402):
     r = client().get("/x402/config")
     assert r.status_code == 200
     data = r.json()
-    assert data["x402"] is True and data["usd_per_credit"] == "0.01"
+    assert data["x402"] is True and data["usd_per_credit"] == "0.15"
     assert data["networks"] == [{"network": "base-sepolia", "network_id": NETWORK,
                                  "token": "USDC", "token_address": USDC_BASE_SEPOLIA,
                                  "facilitator": "https://x402.org/facilitator"}]
@@ -233,20 +233,20 @@ def test_credits_are_added_once_to_the_keys_account(x402, devs):
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["account"] == "acme" and data["credits"] == 5 and data["actions_added"] == 10
-    assert data["token"] == "USDC" and data["amount"] == "0.05"
+    assert data["token"] == "USDC" and data["amount"] == "0.75"
     assert data["network"] == "base-sepolia" and data["transaction"] == x402.settled[0]
     assert "api_key" not in data  # it already has one
     assert decode_payment_response_header(r.headers["payment-response"]).success
     assert actions("acme") == 10 and len(x402.settled) == 1
     # In the payments history, like $MEMORIA payments (and public when the account says so).
     (paid,) = billing.payments_of("acme")
-    assert paid["paid_with"] == "USDC (x402)" and paid["amount"] == "0.05"
+    assert paid["paid_with"] == "USDC (x402)" and paid["amount"] == "0.75"
     assert paid["network"] == "base-sepolia" and paid["token"] == "USDC"
     assert paid["credits"] == 5 and paid["actions"] == 10 and paid["tx_hash"] == x402.settled[0]
     assert paid["explorer"] == f"https://sepolia.basescan.org/tx/{x402.settled[0]}"
     billing.set_public_purchases("acme", True)
     (public,) = web.get("/purchases/acme").json()["purchases"]
-    assert public["paid_with"] == "USDC (x402)" and public["amount"] == "0.05"
+    assert public["paid_with"] == "USDC (x402)" and public["amount"] == "0.75"
     assert "wallet" not in public
 
 
@@ -333,7 +333,7 @@ def test_every_402_lists_usdc_on_base_and_usdg_on_robinhood_to_the_same_address(
     assert accepts[ROBINHOOD]["extra"]["name"] == "Global Dollar"  # (USDG's EIP-712 name)
     for option in accepts.values():
         assert option["scheme"] == "exact" and option["payTo"] == PAY_TO
-        assert option["amount"] == "50000"  # 0.05 in both (6 decimals each)
+        assert option["amount"] == "750000"  # 0.75 in both (6 decimals each)
     header = decode_payment_required_header(r.headers["payment-required"])
     assert {a.network for a in header.accepts} == {NETWORK, ROBINHOOD}
     assert [n["token"] for n in client().get("/x402/config").json()["networks"]] ==         ["USDC", "USDG"]
@@ -344,11 +344,11 @@ def test_a_usdg_payment_on_robinhood_adds_credits_and_records_network_and_token(
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["network"] == "robinhood" and data["token"] == "USDG"
-    assert data["amount"] == "0.05" and data["actions_added"] == 10
+    assert data["amount"] == "0.75" and data["actions_added"] == 10
     assert data["explorer"] == f"{billing.EXPLORER_URL}/tx/{data['transaction']}"
     assert actions("acme") == 10
     (row,) = db.query("SELECT network, token, token_address, amount FROM x402_payments")
-    assert tuple(row) == ("robinhood", "USDG", USDG_ROBINHOOD.lower(), "50000")
+    assert tuple(row) == ("robinhood", "USDG", USDG_ROBINHOOD.lower(), "750000")
     (paid,) = billing.payments_of("acme")
     assert paid["paid_with"] == "USDG (x402)" and paid["network"] == "robinhood"
 

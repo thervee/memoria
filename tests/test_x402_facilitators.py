@@ -169,5 +169,5 @@ def test_the_usdg_payment_details_match_what_priors_takes(two):
     # on-chain DOMAIN_SEPARATOR is for "Global Dollar", "1", chain 4663) and 6 decimals.
     assert usdg["asset"] == PRIORS_ASSET
     assert usdg["extra"] == {"name": "Global Dollar", "version": "1"}
-    assert usdg["amount"] == "50000"  # 5 credits x 0.01 USD, in USDG's 6 decimals
+    assert usdg["amount"] == "750000"  # 5 credits x 0.15 USD, in USDG's 6 decimals
     assert usdg["payTo"] == PAY_TO

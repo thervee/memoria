@@ -42,7 +42,7 @@ Settings (environment variables):
   MEMORIA_X402_PAY_TO            the wallet that receives the payments, on every network. If
                                  x402 is on but this isn't a valid address, x402 stays off
                                  (with a warning)
-  MEMORIA_X402_USD_PER_CREDIT    0.01
+  MEMORIA_X402_USD_PER_CREDIT    0.15
   MEMORIA_X402_FACILITATOR_URL   the facilitator (default: the public x402.org one, which
                                  handles the test network), for every network not given its
                                  own in MEMORIA_X402_FACILITATORS
@@ -103,7 +103,7 @@ NETWORKS = {
 }
 NAMES = {caip: name for name, (caip, _) in NETWORKS.items()}
 DEFAULT_NETWORKS = ["base-sepolia"]
-DEFAULT_USD_PER_CREDIT = Decimal("0.01")
+DEFAULT_USD_PER_CREDIT = Decimal("0.15")
 MIN_CREDITS = 1  # no maximum: any whole number of credits in one purchase, as long as the
 # price fits in one on-chain payment (UINT256_MAX token units) and the actions fit in the
 # database (SQLITE_MAX, its largest whole number). Both are checked before any payment.
@@ -239,12 +239,27 @@ def enabled() -> bool:
     return True
 
 
+def _usd(amount: Decimal) -> str:
+    """Dollars as plain text, e.g. 0.075."""
+    return format(amount.normalize(), "f")
+
+
 async def config() -> dict:
     """GET /x402/config. The networks are only those their facilitators take, as in the 402
     answer (none while x402 is off; a network whose facilitator can't be reached is left out),
     each with its facilitator."""
     s = settings()
     on = enabled()
+    b = billing.settings()
+    per_credit = b["actions_per_credit"]
+
+    def usd(actions: int) -> str:  # the dollar price of this many actions
+        return _usd(s["usd_per_credit"] * actions / per_credit)
+    costs = {"character_limit": b["long_save_chars"],
+             "save_or_update": usd(b["save_actions"]),
+             "save_or_update_above_limit": usd(b["long_save_actions"]),
+             "search_list_outcomes_export": usd(b["search_actions"]),
+             "restore_per_memory": usd(b["save_actions"])}
     networks = []
     if on:
         try:
@@ -263,7 +278,9 @@ async def config() -> dict:
         "x402": on,
         "networks": networks,
         "usd_per_credit": format(s["usd_per_credit"].normalize(), "f"),
-        "actions_per_credit": billing.settings()["actions_per_credit"],
+        "usd_per_action": _usd(s["usd_per_credit"] / per_credit),
+        "actions_per_credit": per_credit,
+        "costs": costs,
         "pay_to": s["pay_to"] if on else None,
         "facilitator": s["facilitator_url"],
         "buy": f"POST /x402/credits?credits=N (N: any whole number from {MIN_CREDITS} up)",

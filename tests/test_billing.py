@@ -23,7 +23,7 @@ TOKEN = billing.TOKEN_ADDRESS
 TREASURY = billing.TREASURY_ADDRESS.lower()
 OTHER_TOKEN = "0x" + "ab" * 20
 STRANGER = "0x" + "cd" * 20
-UNIT = 10_000 * 10 ** 18  # tokens in 1 credit, with 18 decimals
+UNIT = 8_600 * 10 ** 18  # tokens in 1 credit (the manual fallback price), with 18 decimals
 
 
 def topic(address: str) -> str:
@@ -41,6 +41,7 @@ class FakeChain:
     def __init__(self):
         # Realistic block numbers: after billing started (billing.CLAIM_START_BLOCK).
         self.chain_id, self.latest, self.receipts, self.down = 4663, 121_300_000, {}, False
+        self.block_times = {}  # block number: its time (unix seconds); others can't be read
 
     def add(self, tx: str, logs: list, block: int | None = None, status: str = "0x1") -> str:
         block = self.latest - 100 if block is None else block
@@ -56,6 +57,11 @@ class FakeChain:
             return hex(self.latest)
         if method == "eth_getTransactionReceipt":
             return self.receipts.get(params[0].lower())
+        if method == "eth_getBlockByNumber":
+            block = int(params[0], 16)
+            if block not in self.block_times:
+                raise OSError("the block's time can't be read")
+            return {"number": params[0], "timestamp": hex(self.block_times[block])}
         raise AssertionError(f"unexpected {method}")
 
 
@@ -311,7 +317,7 @@ def test_less_than_one_credit_is_kept_as_leftover(on, chain):
     done = claim(tx)
     assert done["credits"] == 0 and done["actions_added"] == 0
     assert done["leftover_tokens"] == "4000"
-    assert "6000 more makes 1 credit" in done["message"]
+    assert "4600 more makes 1 credit" in done["message"]
     assert db.query("SELECT count(*) FROM payments")[0][0] == 1  # recorded: can't claim twice
     with pytest.raises(billing.BillingError, match="already claimed"):
         claim(tx)
@@ -321,8 +327,8 @@ def test_less_than_one_credit_is_kept_as_leftover(on, chain):
 def test_leftover_is_added_to_the_next_payment(on, chain):
     wallet = link()
     first = claim(chain.add(tx_hash(14), [transfer(wallet.address, amount=15_000 * 10 ** 18)]))
-    assert first["credits"] == 1 and first["leftover_tokens"] == "5000"
-    second = claim(chain.add(tx_hash(15), [transfer(wallet.address, amount=5_000 * 10 ** 18)]))
+    assert first["credits"] == 1 and first["leftover_tokens"] == "6400"
+    second = claim(chain.add(tx_hash(15), [transfer(wallet.address, amount=2_200 * 10 ** 18)]))
     assert second["credits"] == 1 and second["leftover_tokens"] == "0"
     assert "message" not in second
     assert actions() == 20 + 2 + 2
@@ -418,7 +424,7 @@ def test_out_of_actions_explains_how_to_pay(on, memoria_url, monkeypatch):
 def test_charging_takes_only_what_is_there(on):
     billing.charge("acme", "trader", "find_memory")  # 20 -> 19
     db.execute("UPDATE billing SET actions = 1 WHERE account = 'acme'")
-    assert billing.charge("acme", "trader", "find_memory") is True
+    assert billing.charge("acme", "trader", "find_memory") == 1
     with pytest.raises(billing.BillingError, match="out of Memoria actions"):
         billing.charge("acme", "trader", "find_memory")
     assert actions() == 0
@@ -468,8 +474,8 @@ def test_an_invalid_treasury_keeps_billing_off(store, monkeypatch, capsys):
 def test_local_and_demo_are_never_charged(on, monkeypatch):
     monkeypatch.setenv("MEMORIA_STARTER_CREDITS", "0")
     asyncio.run(m.save_memory("alice", "Laptop note.", "r", "t"))
-    assert billing.charge("local", "alice", "save_memory") is False
-    assert billing.charge(demo.ACCOUNT, demo.AGENT, "find_memory") is False
+    assert billing.charge("local", "alice", "save_memory") == 0
+    assert billing.charge(demo.ACCOUNT, demo.AGENT, "find_memory") == 0
     assert db.query("SELECT count(*) FROM billing")[0][0] == 0
 
 
@@ -546,7 +552,7 @@ def test_purchase_history_is_private_until_turned_on(on, chain):
     r = client.get("/purchases/acme")
     assert r.status_code == 200
     [entry] = r.json()["purchases"]
-    assert entry["tokens"] == "20000" and entry["credits"] == 2 and entry["actions"] == 4
+    assert entry["tokens"] == "17200" and entry["credits"] == 2 and entry["actions"] == 4
     assert entry["explorer"].endswith(tx_hash(30))
     text = r.text.lower()
     assert "@" not in text and "mem_" not in text and wallet.address.lower() not in text
@@ -571,7 +577,7 @@ def test_config_is_public_and_says_if_billing_is_live(store, monkeypatch):
     monkeypatch.setenv("MEMORIA_BILLING", "on")
     config = http().get("/billing/config").json()
     assert config["billing"] is True and config["chain_id"] == 4663
-    assert config["treasury"] == TREASURY and config["tokens_per_credit"] == 10000
+    assert config["treasury"] == TREASURY and config["tokens_per_credit"] == 8600
     assert config["public_rpc"] == "https://rpc.mainnet.chain.robinhood.com"
 
 
@@ -813,9 +819,14 @@ def test_free_payment_tools_use_no_actions(on, billing_url):
         return (await mem.balance())["costs"]
     costs = run_as(on["acme/trader"], billing_url, work)
     assert actions() == 20
-    assert costs == {"1 action each": ["save_memory", "update_memory", "find_memory",
-                                       "list_memories", "get_outcomes", "export_memories",
-                                       "restore_memories"],
+    assert costs == {"character_limit": 1000,
+                     "save_or_update": {"actions": 1, "credits": 0.5},
+                     "save_or_update_above_limit": {"actions": 2, "credits": 1},
+                     "search_list_outcomes_export": {"actions": 1, "credits": 0.5},
+                     "restore_per_memory": {"actions": 1, "credits": 0.5},
+                     "charged": ["save_memory", "update_memory", "find_memory",
+                                 "list_memories", "get_outcomes", "export_memories",
+                                 "restore_memories"],
                      "free": ["record_outcome", "share_memory", "delete_memory", "get_balance",
                               "wallet_challenge", "link_wallet", "claim_payment",
                               "list_projects", "list_word_search_topics",

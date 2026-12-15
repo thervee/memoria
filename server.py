@@ -51,6 +51,7 @@ import memoria  # noqa: E402
 import otc  # noqa: E402
 import paths  # noqa: E402
 import signup  # noqa: E402
+import tokenprice  # noqa: E402
 import viewer  # noqa: E402
 import x402pay  # noqa: E402
 
@@ -76,7 +77,7 @@ AUTO_USE_INSTRUCTIONS = (
     "- Save at most once per task, and don't save small talk."
 )
 
-__version__ = "0.5.0"  # sent to clients when they connect (see CHANGELOG.md)
+__version__ = "0.5.2"  # sent to clients when they connect (see CHANGELOG.md)
 
 mcp = MCPServer(
     "memoria",
@@ -255,11 +256,13 @@ async def _run(action):
 WRITING_TOOLS = {"save_memory", "update_memory"}
 
 
-async def _charged(account: str, agent_id: str, tool: str, work):
-    """Run a memory action that costs 1 action when billing is on (see billing.py).
+async def _charged(account: str, agent_id: str, tool: str, work, size: int = 0):
+    """Run a memory action that costs actions when billing is on (see billing.py: 1 for
+    most, 2 for a save or update of a note above 1,000 characters; size is the note's
+    length).
 
-    The action is taken first, only if the balance is high enough, and given back if
-    the work fails. Never charged: billing off, this laptop ("local") and the demo.
+    The actions are taken first, only if the balance is high enough, and exactly those
+    are given back if the work fails. Never charged: billing off, this laptop ("local") and the demo.
     `work` makes the action when called, so nothing runs if the balance is empty.
 
     Saves and updates are given back when Memoria refused them (a validation error or
@@ -271,7 +274,7 @@ async def _charged(account: str, agent_id: str, tool: str, work):
     """
     try:
         # (database work: in a worker thread, so other requests aren't held up)
-        charged = await billing.in_thread(billing.charge, account, agent_id, tool)
+        charged = await billing.in_thread(billing.charge, account, agent_id, tool, size)
     except billing.BillingError as e:
         raise ToolError(str(e)) from e
     marker = {"started": False}  # memoria._locked sets it when the write begins
@@ -281,7 +284,7 @@ async def _charged(account: str, agent_id: str, tool: str, work):
     except BaseException as e:
         refused = isinstance(e, ToolError)  # (_run turns Memoria's errors into ToolError)
         if charged and (refused or tool not in WRITING_TOOLS or not marker["started"]):
-            await billing.in_thread(billing.refund, account, agent_id, tool)
+            await billing.in_thread(billing.refund, account, agent_id, tool, charged)
         raise
     finally:
         memoria.write_started.reset(token)
@@ -312,6 +315,8 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
     Add a source whenever you can, so readers can check the claim itself, not just who
     made it. The source is signed with the memory: changing it breaks the signature.
     Memories saved without one are shown as "no source".
+
+    With billing on, a save uses 1 action (2 for a note above 1,000 characters).
 
     A shared memory on a trading topic ("trading" or "trading/...") is only accepted from
     an agent with a current Stuntman graduation (stuntmanhq.xyz) on a wallet it linked
@@ -347,10 +352,11 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
     await _run(_project_ok(project))          # and so is a bad project
     await _run(_secrets_ok(note=note, reason=reason, topic=topic, source=source))  # and secrets
+    size = len(note) if isinstance(note, str) else 0
     return await _charged(account, agent_id, "save_memory", lambda: memoria.save_memory(
         agent_id, note, reason, topic, confidence, visibility, shared_with, account=account,
         source=source, valid_until=valid_until, project=project,
-        wallet_signature=wallet_signature))
+        wallet_signature=wallet_signature), size=size)
 
 
 async def _valid_until_ok(valid_until):
@@ -558,6 +564,8 @@ async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context
     Only the agent that wrote a memory can update it. Memories shared with you are
     read-only: if one is wrong, save your own memory (or ask its writer to update it).
 
+    With billing on, an update uses 1 action (2 for a note above 1,000 characters).
+
     Args:
         memory_id: The memory's ID (like "mem-1a2b3c4d"), from find_memory or save_memory.
         new_note: The full, up-to-date note. It replaces the old note.
@@ -580,9 +588,11 @@ async def update_memory(memory_id: str, new_note: str, reason: str, ctx: Context
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
     await _run(_project_ok(project))          # and so is a bad project
     await _run(_secrets_ok(new_note=new_note, reason=reason, topic=topic))  # and secrets
+    size = len(new_note) if isinstance(new_note, str) else 0
     return await _charged(account, agent_id, "update_memory", lambda: memoria.update_memory(
         agent_id, memory_id, new_note, reason, confidence, topic, account=account,
-        valid_until=valid_until, project=project, wallet_signature=wallet_signature))
+        valid_until=valid_until, project=project, wallet_signature=wallet_signature),
+        size=size)
 
 
 @mcp.tool()
@@ -651,7 +661,7 @@ async def restore_memories(export: dict[str, Any] | str, ctx: Context) -> dict:
     isn't carried over. A file signed by an agent that isn't on this server is still
     restored, but its memories are marked "unverified origin", get new IDs and are dated
     when restored (the file's dates are kept only as what it claimed). Each memory restored counts toward your account's memory limit
-    and uses 1 action, like save_memory; skipped or refused ones are free.
+    and uses 1 action; skipped or refused ones are free.
 
     Args:
         export: One part of an export (from export_memories' "parts"), or its JSON text.
@@ -659,8 +669,16 @@ async def restore_memories(export: dict[str, Any] | str, ctx: Context) -> dict:
     """
     agent_id, account = _writer(ctx)
     billed = await billing.in_thread(billing.is_billed, account)
-    pay = (lambda: billing.charge(account, agent_id, "restore_memories")) if billed else None
-    refund = (lambda: billing.refund(account, agent_id, "restore_memories")) if billed else None
+    paid = [0]  # what the latest memory cost, so a refund gives back exactly that
+
+    def pay():
+        paid[0] = billing.charge(account, agent_id, "restore_memories")
+        return paid[0]
+
+    def refund():
+        billing.refund(account, agent_id, "restore_memories", paid[0])
+    if not billed:
+        pay = refund = None
     result = await _run(memoria.restore_memories(agent_id, export, account=account,
                                                  pay=pay, refund=refund))
     return await _noted(account, result)
@@ -739,7 +757,9 @@ async def claim_payment(tx_hash: str, ctx: Context) -> dict:
 
     Send $MEMORIA on Robinhood Chain from a linked wallet to the treasury address, wait for
     the confirmations, then claim with the transaction hash. Each payment can be claimed
-    only once. 1 credit = 10,000 $MEMORIA = 2 actions (the server's settings decide).
+    only once. 1 credit = 2 actions (the server's settings decide). The $MEMORIA amount for
+    1 credit follows the live $MEMORIA price, so its dollar price stays the same; a payment
+    is credited at the price when it was made. get_balance shows the amount now.
 
     Args:
         tx_hash: The payment's transaction hash (0x and 64 hex characters).
@@ -750,8 +770,10 @@ async def claim_payment(tx_hash: str, ctx: Context) -> dict:
 
 async def get_balance(ctx: Context) -> dict:
     """How many actions your account has left (also shown as credits), its linked wallets,
-    how to pay, and what costs an action. save_memory, update_memory, find_memory,
-    list_memories and get_outcomes each use 1 action; record_outcome, share_memory,
+    how to pay (the $MEMORIA amount for 1 credit follows the live $MEMORIA price), and what
+    costs an action. save_memory and update_memory use 1 action (2 above 1,000 characters);
+    find_memory, list_memories, get_outcomes and export_memories use 1 action;
+    restore_memories uses 1 per memory restored; record_outcome, share_memory,
     delete_memory, get_receipt, get_balance, wallet_challenge, link_wallet and claim_payment are free.
     """
     agent_id, account = _payer(ctx)
@@ -839,6 +861,7 @@ def build_app():
                             print(f"Memoria demo key not set up: {e}", file=sys.stderr)
                     memoria.start_background_work()
                     backup.start()  # daily backups of memory_store
+                    tokenprice.start()  # the live $MEMORIA price (only with billing on)
                     x402pay.enabled()  # (logs why, if x402 is on but can't start)
                     memoria.start_anchoring()  # (off unless MEMORIA_ANCHORS is set)
                     memoria.log_memory("after startup")

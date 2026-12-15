@@ -284,6 +284,12 @@ CREATE TABLE IF NOT EXISTS otc_requests (             -- asks to sell in the buy
     signature    TEXT NOT NULL,                       -- the wallet's personal_sign
     requested_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS price_quotes (             -- the live $MEMORIA price (tokenprice.py)
+    at      INTEGER NOT NULL,                         -- unix seconds
+    spot    TEXT NOT NULL,                            -- dollars per $MEMORIA, from the source
+    average TEXT NOT NULL,                            -- the average that sets the rate
+    source  TEXT NOT NULL                             -- dexscreener or geckoterminal
+);
 """
 
 MEMORY_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence", "note",

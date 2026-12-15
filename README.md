@@ -119,9 +119,14 @@ for 5 minutes.
 Memoria can be paid for with the $MEMORIA token on Robinhood Chain (see `billing.py`). It is **off**
 until `MEMORIA_BILLING=on`; with it off, nothing changes and the payment tools aren't offered.
 
-- **Price:** 1 credit = 10,000 $MEMORIA = 2 actions. Balances are kept in actions.
-- **What costs 1 action:** `save_memory`, `update_memory`, `find_memory`, `list_memories`, `get_outcomes`
-  and `export_memories`; `restore_memories` costs 1 action per memory restored.
+- **Price:** 1 credit = 2 actions. Balances are kept in actions. In $MEMORIA, 1 credit is worth
+  $0.09375 (the $0.15 stablecoin price with 25% off plus 20% extra credits). The number of $MEMORIA
+  for 1 credit is worked out from the live token price (`tokenprice.py`), so the dollar price stays the
+  same whatever the token does; a payment is credited at the price when it was made.
+- **What it costs:** `save_memory` and `update_memory` cost 1 action for a note of up to 1,000
+  characters and 2 actions for a longer one (up to 4,000); `find_memory`, `list_memories`,
+  `get_outcomes` and `export_memories` cost 1 action; `restore_memories` costs 1 action per memory
+  restored.
   **Free:** `record_outcome`, `share_memory`, `delete_memory`, `get_receipt`, `list_projects`,
   `list_word_search_topics`, `set_word_search_topics`, `get_balance`, `wallet_challenge`,
   `link_wallet` and `claim_payment`. A failed action is given back. With 4 actions or fewer left,
@@ -141,20 +146,37 @@ until `MEMORIA_BILLING=on`; with it off, nothing changes and the payment tools a
 **How an agent pays:** call `wallet_challenge`, sign the message with its wallet, call `link_wallet`,
 send $MEMORIA from that wallet to the treasury, then call `claim_payment` with the transaction hash.
 **People** pay on the website's pay page, `https://www.memoriaagent.site/pay`, which does the same steps
-with a browser wallet. The pay page uses `/billing/config`, `/billing/challenge`, `/billing/link`,
+with a browser wallet. `/billing/config` shows the $MEMORIA amount for 1 credit now (`tokens_per_credit`,
+and exactly, in the token's smallest units, `units_per_credit`), the price it comes from and what each
+tool costs. The pay page uses `/billing/config`, `/billing/challenge`, `/billing/link`,
 `/billing/claim` and `/billing/balance` (API key required, website only). An account's purchases can be
 made public at `/purchases/<account>` with `manage_accounts.py public-purchases <account> on`.
 
 Settings (Railway Variables): `MEMORIA_BILLING`, `MEMORIA_TREASURY_ADDRESS`, `MEMORIA_TOKEN_ADDRESS`,
-`MEMORIA_CHAIN_ID`, `MEMORIA_RPC_URL`, `MEMORIA_TOKENS_PER_CREDIT`, `MEMORIA_ACTIONS_PER_CREDIT`,
+`MEMORIA_CHAIN_ID`, `MEMORIA_RPC_URL`, `MEMORIA_ACTIONS_PER_CREDIT`, `MEMORIA_SAVE_ACTIONS`,
+`MEMORIA_LONG_SAVE_ACTIONS`, `MEMORIA_LONG_SAVE_CHARS`, `MEMORIA_SEARCH_ACTIONS`,
 `MEMORIA_STARTER_CREDITS`, `MEMORIA_MIN_CONFIRMATIONS` (defaults and meanings in `.env.example`).
+
+**The live $MEMORIA price** (`tokenprice.py`): with billing on, Memoria asks DexScreener (first
+choice) and GeckoTerminal (the backup) for the $MEMORIA price every 5 minutes. Only Robinhood Chain
+pools of the $MEMORIA contract with at least $1,000 of liquidity count; if both sources answer and are
+more than 20% apart, neither is used that time. The rate follows the average of the prices from the
+last 30 minutes: `units_per_credit` = $0.09375 / average price, in the token's smallest units, rounded
+up. A new price more than 50% away from the average is ignored, unless the last good price is more
+than 6 hours old. A payment is credited at the best rate among the prices from the 15 minutes before
+its block's time and the last price before that. With no price at all, a fixed fallback of 8,600
+$MEMORIA per credit is used. Settings: `MEMORIA_TOKEN_USD_PER_CREDIT` (0.09375),
+`MEMORIA_PRICE_FEED` (on), `MEMORIA_TOKENS_PER_CREDIT` (the fallback, 8600),
+`MEMORIA_PRICE_REFRESH_SECONDS` (300), `MEMORIA_PRICE_AVERAGE_MINUTES` (30),
+`MEMORIA_QUOTE_GRACE_MINUTES` (15) and `MEMORIA_MIN_LIQUIDITY_USD` (1000).
 Host commands: `manage_accounts.py balance <account>`, `add-credits` / `remove-credits <account> <credits>`,
 and `link-wallet` / `unlink-wallet <account> <address>`: wallets that can't sign messages can ask
 Memoria to link them by hand. `link-wallet` first gives a small, exact test amount (1 to 2 $MEMORIA)
 for the wallet to send to the treasury; `link-wallet <account> <address> --tx <hash>` then links it
 only if the chain shows that payment (recorded with agent "admin" and logged).
 
-Payments count in whole credits; leftover $MEMORIA is kept per account and added to its next payment.
+Payments count in whole credits; leftover $MEMORIA is kept per account (exactly, in the token's
+smallest units) and added to its next payment. Changing the price never changes existing balances.
 Transfers to the treasury from before billing started (`MEMORIA_CLAIM_START_BLOCK`, by default
 block 121276863, that of the first payment) can never be claimed. People who paid but didn't get credits can use
 "Claim a past payment" on the pay page.
@@ -183,12 +205,14 @@ Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can a
   payments history (`manage_accounts.py balance <account>`), and in `/purchases/<account>` when the
   account made that public.
 - **Settings:** `GET /x402/config` shows whether it's on, the networks with their tokens and facilitators,
-  the price and the pay-to address. `MEMORIA_X402` (`off` or `on`), `MEMORIA_X402_NETWORKS` (a comma-separated list of
+  the price (per credit, per action, and what each tool costs in dollars: $0.075 for a save or update
+  of up to 1,000 characters, $0.15 above it, $0.075 for a search, list, outcomes or export, and $0.075
+  per memory restored) and the pay-to address. `MEMORIA_X402` (`off` or `on`), `MEMORIA_X402_NETWORKS` (a comma-separated list of
   `base-sepolia` (USDC, the test network; the default), `base` (USDC) and `robinhood` (USDG on Robinhood
   Chain, eip155:4663); a network its facilitator doesn't handle, or whose facilitator can't be reached, is
   left out, with a warning in the log, and the others keep working), `MEMORIA_X402_PAY_TO` (the wallet that receives the payments on every network;
   without a valid one x402 stays off),
-  `MEMORIA_X402_USD_PER_CREDIT` (default `0.01`; at most 6 decimals, the tokens' smallest unit), `MEMORIA_X402_FACILITATOR_URL` (default: the public
+  `MEMORIA_X402_USD_PER_CREDIT` (default `0.15`; at most 6 decimals, the tokens' smallest unit), `MEMORIA_X402_FACILITATOR_URL` (default: the public
   x402.org facilitator, which handles the test network) and `MEMORIA_X402_FACILITATORS`.
 - **A facilitator per network:** `MEMORIA_X402_FACILITATORS` gives networks their own facilitator, as
   comma-separated `network=url` pairs, for example
@@ -303,8 +327,8 @@ same account or a new one:
 - Restored memories belong to the restoring agent and are **private**: old sharing isn't carried over.
   Restored into the same agent and account, a memory comes back exactly as it was, with its original
   ID and signature. Otherwise it's re-signed by the restoring agent and shows `restored_from`.
-- Each memory restored counts toward the account's memory limit and daily writes, and costs 1 action
-  like `save_memory`; skipped and refused ones are free. When the limit (or the balance) runs out,
+- Each memory restored counts toward the account's memory limit and daily writes, and costs 1 action;
+  skipped and refused ones are free. When the limit (or the balance) runs out,
   the rest are listed under `not_restored`.
 - Outcomes stay in the file but aren't restored. A request can be 64 KB at most, so restore each
   part with its own call (one restore takes 150 memories at most).
@@ -382,6 +406,7 @@ about 37,000 gas, so 24 a day cost a few cents. `contracts/build.js` rebuilds
 | `memoria.py` | The memory engine (save / find / update) and the background worker |
 | `db.py` | Memoria's database: where memories, agents and accounts are kept |
 | `billing.py` | Paying with $MEMORIA: balances, wallet linking, claiming payments, the pay page's endpoints |
+| `tokenprice.py` | The live $MEMORIA price, and how many $MEMORIA make 1 credit |
 | `anchors.py` | Hourly anchors: records each change, builds the hourly Merkle batches, posts them on chain, serves `/anchors` |
 | `contracts/` | `MemoriaAnchor.sol` (the anchor contract), its compiled `MemoriaAnchor.json` and `build.js` |
 | `walletsig.py` | Memories signed by the agent's own wallet (EIP-712): checking and showing `wallet_signature` |

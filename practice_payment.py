@@ -9,7 +9,8 @@ failed transfer, or a receipt whose Transfer logs Memoria wouldn't count in full
     RPC_URL=http://127.0.0.1:8545 python practice_payment.py --credits 2
 
 Uses only Python's standard library. The token, treasury, chain and price are Memoria's
-defaults from billing.py (a test keeps them the same).
+defaults from billing.py and tokenprice.py (a test keeps them the same): the price is the
+manual fallback, since the live $MEMORIA price only matters to the real server.
 """
 import argparse
 import json
@@ -21,7 +22,7 @@ import urllib.request
 TOKEN_ADDRESS = "0xc84b411cae3b86eec20e9699256be7c43b17bd35"  # $MEMORIA
 TREASURY_ADDRESS = "0x7d61bd6d005b464c9022e1b2fadd0f16c93e935c"
 CHAIN_ID = 4663  # Robinhood Chain
-TOKENS_PER_CREDIT = 10_000
+TOKENS_PER_CREDIT = 8_600  # tokenprice.py's manual fallback
 DECIMALS = 18
 UNIT = TOKENS_PER_CREDIT * 10 ** DECIMALS  # one credit, in the token's smallest units
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"

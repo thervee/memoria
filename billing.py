@@ -2,13 +2,20 @@
 
 How it works:
   - Each developer account has a balance of ACTIONS. 1 credit = MEMORIA_ACTIONS_PER_CREDIT
-    actions (default 2), and costs MEMORIA_TOKENS_PER_CREDIT $MEMORIA (default 10,000).
-    Balances are kept in actions, so half-credits are never needed.
-  - With billing on, save_memory, update_memory, find_memory, list_memories and
-    get_outcomes each use 1 action; record_outcome, share_memory, delete_memory,
-    get_balance, wallet_challenge, link_wallet and claim_payment are free. The action is
-    taken before the work and given back if the work fails. The "local" account (this
-    laptop) and the public demo account are never charged.
+    actions (default 2). Balances are kept in actions, so half-credits are never needed.
+  - Paying with $MEMORIA, 1 credit is worth MEMORIA_TOKEN_USD_PER_CREDIT dollars (default
+    $0.09375). The number of $MEMORIA follows the live token price (tokenprice.py), so
+    the dollar price stays the same; a payment is credited at the price when it was made.
+    (Over x402, 1 credit is $0.15 in USDC or USDG: see x402pay.py.)
+  - With billing on, save_memory and update_memory use MEMORIA_SAVE_ACTIONS (default 1)
+    for a note of up to MEMORIA_LONG_SAVE_CHARS characters (default 1,000) and
+    MEMORIA_LONG_SAVE_ACTIONS (default 2) for a longer one; find_memory, list_memories,
+    get_outcomes and export_memories use MEMORIA_SEARCH_ACTIONS (default 1);
+    restore_memories uses MEMORIA_SAVE_ACTIONS per memory restored (see cost_of()).
+    record_outcome, share_memory, delete_memory, get_balance, wallet_challenge,
+    link_wallet and claim_payment are free. The actions are taken before the work (only if
+    the balance is high enough) and exactly those are given back if the work fails. The
+    "local" account (this laptop) and the public demo account are never charged.
   - When an account has LOW_BALANCE actions or fewer left, every tool's result carries a
     short "balance_note" saying so, with the pay page link.
   - The account's owner is also emailed (through Resend, like sign-up emails) once when the
@@ -35,15 +42,20 @@ Settings (environment variables, e.g. Railway Variables):
   MEMORIA_CHAIN_ID           4663 (Robinhood Chain)
   MEMORIA_RPC_URL            the chain's JSON-RPC address (default: the public one, which is
                              rate-limited; an Alchemy URL can be used instead)
-  MEMORIA_TOKENS_PER_CREDIT  10000
   MEMORIA_ACTIONS_PER_CREDIT 2
+  MEMORIA_SAVE_ACTIONS       1 (a save or update of up to MEMORIA_LONG_SAVE_CHARS characters)
+  MEMORIA_LONG_SAVE_ACTIONS  2 (a longer save or update)
+  MEMORIA_LONG_SAVE_CHARS    1000
+  MEMORIA_SEARCH_ACTIONS     1 (find, list, outcomes, export)
   MEMORIA_STARTER_CREDITS    10
   MEMORIA_MIN_CONFIRMATIONS  20
   MEMORIA_CLAIM_START_BLOCK  transfers in earlier blocks can't be claimed (default: the block
                              of the first payment, 121276863), so older transfers to the treasury
                              (team, airdrop or liquidity moves) never become credits
 Payments count in whole credits; what's left over is kept per account and added to its
-next payment. The host can link a wallet by hand only after it sends a small, exact test
+next payment, in exact token units. The $MEMORIA price settings (MEMORIA_TOKEN_USD_PER_CREDIT,
+MEMORIA_PRICE_FEED, MEMORIA_TOKENS_PER_CREDIT as the manual fallback, and the rest) are in
+tokenprice.py. The host can link a wallet by hand only after it sends a small, exact test
 amount to the treasury (admin_proof_request, then admin_prove_and_link).
 
 This file also serves the pay page's HTTP endpoints (see app() at the end) and the public
@@ -68,6 +80,7 @@ import identity
 import limits
 import memoria
 import signup
+import tokenprice
 
 TOKEN_ADDRESS = "0xc84b411cae3b86eec20e9699256be7c43b17bd35"
 TREASURY_ADDRESS = "0x7d61Bd6D005B464C9022e1b2FAdD0F16C93E935C"
@@ -118,8 +131,11 @@ def settings() -> dict:
                      or TREASURY_ADDRESS).lower(),
         "chain_id": _number("MEMORIA_CHAIN_ID", CHAIN_ID),
         "rpc_url": os.environ.get("MEMORIA_RPC_URL", "").strip() or PUBLIC_RPC_URL,
-        "tokens_per_credit": _number("MEMORIA_TOKENS_PER_CREDIT", 10_000),
         "actions_per_credit": _number("MEMORIA_ACTIONS_PER_CREDIT", 2),
+        "save_actions": _number("MEMORIA_SAVE_ACTIONS", 1),
+        "long_save_actions": _number("MEMORIA_LONG_SAVE_ACTIONS", 2),
+        "long_save_chars": _number("MEMORIA_LONG_SAVE_CHARS", 1000),
+        "search_actions": _number("MEMORIA_SEARCH_ACTIONS", 1),
         "starter_credits": _number("MEMORIA_STARTER_CREDITS", 10, least=0),
         "min_confirmations": _number("MEMORIA_MIN_CONFIRMATIONS", 20),
         "claim_start_block": _number("MEMORIA_CLAIM_START_BLOCK", CLAIM_START_BLOCK, least=0),
@@ -133,6 +149,48 @@ def _warn(message: str) -> None:
     if message not in _warned:
         _warned.add(message)
         print(f"Memoria billing: {message}", file=sys.stderr, flush=True)
+
+
+def cost_of(tool: str, size: int = 0) -> int:
+    """How many actions a charged tool uses. size: the note's length in characters, for
+    save_memory and update_memory."""
+    s = settings()
+    if tool in ("save_memory", "update_memory"):
+        return s["save_actions"] if size <= s["long_save_chars"] else s["long_save_actions"]
+    if tool in ("find_memory", "list_memories", "get_outcomes", "export_memories"):
+        return s["search_actions"]
+    if tool == "restore_memories":  # (per memory restored)
+        return s["save_actions"]
+    raise ValueError(f"{tool} isn't a charged tool.")
+
+
+def _credits(actions: int) -> int | float:
+    credits = actions / settings()["actions_per_credit"]
+    return int(credits) if credits == int(credits) else credits
+
+
+def costs() -> dict:
+    """What each charged tool uses, in actions and credits."""
+    s = settings()
+
+    def cost(actions: int) -> dict:
+        return {"actions": actions, "credits": _credits(actions)}
+    return {"character_limit": s["long_save_chars"],
+            "save_or_update": cost(s["save_actions"]),
+            "save_or_update_above_limit": cost(s["long_save_actions"]),
+            "search_list_outcomes_export": cost(s["search_actions"]),
+            "restore_per_memory": cost(s["save_actions"])}
+
+
+def price() -> dict:
+    """The $MEMORIA price of 1 credit now (no network call: see tokenprice.py)."""
+    rate = tokenprice.current()
+    return {"tokens_per_credit": rate["tokens_per_credit"],
+            "units_per_credit": str(rate["units_per_credit"]),
+            "token_usd_per_credit": tokenprice._plain(
+                tokenprice.settings()["token_usd_per_credit"]),
+            "price_usd": rate["price_usd"], "price_updated_at": rate["updated_at"],
+            "price_source": rate["source"], "price_stale": rate["stale"]}
 
 
 def enabled() -> bool:
@@ -197,32 +255,38 @@ def _log_starter(account: str, agent: str, added: int) -> None:
         _log(account, agent, "starter_credits", actions_added=added)
 
 
-def out_of_actions(actions: int = 0) -> str:
+def out_of_actions(actions: int = 0, needed: int = 1) -> str:
     s = settings()
-    return (f"This account is out of Memoria actions (balance: {actions}). Buy credits with "
-            f"$MEMORIA at {pay_page()} (1 credit = {s['tokens_per_credit']:,} $MEMORIA = "
-            f"{s['actions_per_credit']} actions). Agents can also pay themselves: link a "
+    p = price()
+    return (f"This account is out of Memoria actions (balance: {actions}; this call needs "
+            f"{needed}). Buy credits at {pay_page()}: 1 credit = {s['actions_per_credit']} "
+            f"actions, ${p['token_usd_per_credit']} in $MEMORIA (about "
+            f"{p['tokens_per_credit']:,} $MEMORIA at the live price). Agents can also pay "
+            f"themselves: link a "
             f"wallet (wallet_challenge, link_wallet), send $MEMORIA to {s['treasury']} on "
             f"Robinhood Chain, then call claim_payment with the transaction hash.")
 
 
-def charge(account: str, agent: str, action: str) -> bool:
-    """Take 1 action for this request. True if one was taken (give it back with refund()
-    if the request fails). Raises BillingError when the balance is empty."""
+def charge(account: str, agent: str, action: str, size: int = 0) -> int:
+    """Take what this request costs (cost_of(action, size)) in one go, only if the balance
+    is high enough. Returns the number of actions taken (0 when the account isn't billed);
+    give them back with refund() if the request fails. Raises BillingError when the
+    balance is too low."""
     if not is_billed(account):
-        return False
+        return 0
+    cost = cost_of(action, size)
     with db.transaction() as conn:
         row, added = _ensure(conn, account)
-        taken = conn.execute("UPDATE billing SET actions = actions - 1, updated_at = ? "
-                             "WHERE account = ? AND actions >= 1",
-                             (_now(), account)).rowcount == 1
-        left = row["actions"] - 1 if taken else row["actions"]
+        taken = conn.execute("UPDATE billing SET actions = actions - ?, updated_at = ? "
+                             "WHERE account = ? AND actions >= ?",
+                             (cost, _now(), account, cost)).rowcount == 1
+        left = row["actions"] - cost if taken else row["actions"]
     _log_starter(account, agent, added)
     if not taken:
-        raise BillingError(out_of_actions(left))
-    _log(account, agent, "charge", tool=action, actions_left=left)
+        raise BillingError(out_of_actions(left, cost))
+    _log(account, agent, "charge", tool=action, actions=cost, actions_left=left)
     _balance_alerts(account, left)
-    return True
+    return cost
 
 
 # ---------- emailing the owner when the balance runs low ----------
@@ -319,11 +383,13 @@ async def _send_alert(account: str, kind: str, left: int) -> None:
             pass
 
 
-def refund(account: str, agent: str, action: str) -> None:
-    """Give back the action taken for a request that failed."""
-    db.execute("UPDATE billing SET actions = actions + 1, updated_at = ? WHERE account = ?",
-               (_now(), account))
-    _log(account, agent, "refund", tool=action)
+def refund(account: str, agent: str, action: str, actions: int = 1) -> None:
+    """Give back exactly the actions taken for a request that failed."""
+    if actions <= 0:
+        return
+    db.execute("UPDATE billing SET actions = actions + ?, updated_at = ? WHERE account = ?",
+               (actions, _now(), account))
+    _log(account, agent, "refund", tool=action, actions=actions)
 
 
 def low_balance_note(account: str) -> str | None:
@@ -352,17 +418,15 @@ def balance(account: str, agent: str = "") -> dict:
     _log_starter(account, agent or "host", added)
     s = settings()
     actions = row["actions"]
-    credits = actions / s["actions_per_credit"]
     return {
         "billing": "on" if enabled() else "off",
         "actions": actions,
-        "credits": int(credits) if credits == int(credits) else credits,
+        "credits": _credits(actions),
         "wallets": wallets_of(account),
-        "price": {"tokens_per_credit": s["tokens_per_credit"],
-                  "actions_per_credit": s["actions_per_credit"]},
+        "price": {**price(), "actions_per_credit": s["actions_per_credit"]},
         "pay_page": pay_page(),
         "treasury": s["treasury"],
-        "costs": {"1 action each": list(CHARGED_ACTIONS), "free": list(FREE_ACTIONS)},
+        "costs": {**costs(), "charged": list(CHARGED_ACTIONS), "free": list(FREE_ACTIONS)},
         "leftover_tokens": _tokens(int(row["leftover"] or 0)),
     }
 
@@ -561,8 +625,20 @@ def _transfers(receipt: dict) -> list[dict]:
     return found
 
 
-async def _confirmed_transfers(tx: str) -> tuple[int, list[dict]]:
-    """Read a transaction from the chain: (its block, its ERC-20 transfers). Raises
+async def _block_time(block: int) -> int | None:
+    """The block's time (unix seconds), or None if it can't be read."""
+    try:
+        found = await rpc("eth_getBlockByNumber", [hex(block), False])
+        return int(found["timestamp"], 16)
+    except Exception as e:
+        print(f"Memoria billing: couldn't read block {block}'s time: {type(e).__name__}",
+              file=sys.stderr, flush=True)
+        return None
+
+
+async def _confirmed_transfers(tx: str) -> tuple[int, list[dict], int | None]:
+    """Read a transaction from the chain: (its block, its ERC-20 transfers, the block's time
+    in unix seconds or None if it couldn't be read). Raises
     BillingError unless it succeeded, has enough confirmations and was made after billing
     started (so older transfers to the treasury can never become credits)."""
     s = settings()
@@ -593,16 +669,23 @@ async def _confirmed_transfers(tx: str) -> tuple[int, list[dict]]:
         wait = s["min_confirmations"] - confirmations
         raise BillingError(f"The payment has {confirmations} of {s['min_confirmations']} "
                            f"confirmations. Wait for {wait} more block(s), then claim again.")
-    return block, _transfers(receipt)
+    return block, _transfers(receipt), await _block_time(block)
+
+
+async def _rate_at(block_time: int | None) -> dict:
+    """The $MEMORIA rate for a payment made at this time (see tokenprice.py)."""
+    if block_time is None:
+        return await in_thread(tokenprice.current)
+    return await in_thread(tokenprice.rate_for_transfer, block_time)
 
 
 def _record_payment(conn, tx: str, transfers: list[dict], account: str, agent: str,
-                    block: int, now: str) -> tuple[int, int, int, int, int]:
+                    block: int, now: str, unit: int) -> tuple[int, int, int, int, int]:
     """Store these transfers and add them, with the account's leftover, to its balance.
-    Whole credits become actions; the rest is kept as leftover for the next payment.
+    unit: $MEMORIA units (18 decimals) per credit. Whole credits become actions; the rest
+    is kept as leftover for the next payment.
     Returns (total units paid, credits, actions, leftover units, starter actions added)."""
     s = settings()
-    unit = s["tokens_per_credit"] * 10 ** DECIMALS
     total = sum(t["amount"] for t in transfers)
     row, added = _ensure(conn, account)
     pool = int(row["leftover"] or 0) + total
@@ -628,7 +711,7 @@ async def claim(account: str, agent: str, tx_hash: str) -> dict:
     if not TX_HASH.match(tx):
         raise BillingError("That isn't a transaction hash (0x and 64 hex characters).")
     s = settings()
-    block, transfers = await _confirmed_transfers(tx)
+    block, transfers, block_time = await _confirmed_transfers(tx)
     of_token = [t for t in transfers if t["token"] == s["token"]]
     to_treasury = [t for t in of_token if t["to"] == s["treasury"]]
     linked = set(await in_thread(wallets_of, account))
@@ -645,6 +728,8 @@ async def claim(account: str, agent: str, tx_hash: str) -> dict:
                            "account. Link that wallet first (wallet_challenge, then "
                            "link_wallet), then claim again.")
 
+    rate = await _rate_at(block_time)
+    unit = rate["units_per_credit"]
     now = _now()
 
     def record():  # (in a worker thread, so other requests aren't held up)
@@ -654,15 +739,15 @@ async def claim(account: str, agent: str, tx_hash: str) -> dict:
             new = [t for t in mine if t["log_index"] not in done]
             if not new:
                 raise BillingError("This payment was already claimed.")
-            return _record_payment(conn, tx, new, account, agent, block, now)
+            return _record_payment(conn, tx, new, account, agent, block, now, unit)
     try:
         total, credits, actions, leftover, added = await in_thread(record)
     except sqlite3.IntegrityError:  # claimed by another request at the same moment
         raise BillingError("This payment was already claimed.") from None
     _log_starter(account, agent, added)
     _log(account, agent, "payment", tx_hash=tx, tokens=_tokens(total), credits=credits,
-         actions=actions, leftover=_tokens(leftover))
-    unit = s["tokens_per_credit"] * 10 ** DECIMALS
+         actions=actions, leftover=_tokens(leftover), units_per_credit=str(unit),
+         price_source=rate["source"])
     result = {"claimed": tx, "explorer": f"{EXPLORER_URL}/tx/{tx}", "tokens": _tokens(total),
               "credits": credits, "actions_added": actions,
               "leftover_tokens": _tokens(leftover),
@@ -729,7 +814,8 @@ async def admin_prove_and_link(account: str, address: str, tx_hash: str) -> dict
                            "new amount.")
     s = settings()
     amount = int(proof["amount"])
-    block, transfers = await _confirmed_transfers(tx)
+    block, transfers, block_time = await _confirmed_transfers(tx)
+    unit = (await _rate_at(block_time))["units_per_credit"]
     match = [t for t in transfers if t["token"] == s["token"] and t["to"] == s["treasury"]
              and t["from"] == address and t["amount"] == amount]
     if not match:
@@ -748,7 +834,7 @@ async def admin_prove_and_link(account: str, address: str, tx_hash: str) -> dict
                 conn.execute("INSERT INTO wallets (address, account, agent, linked_at) "
                              "VALUES (?, ?, ?, ?)", (address, account, ADMIN_AGENT, now))
             _, _, _, leftover, added = _record_payment(conn, tx, match[:1], account,
-                                                       ADMIN_AGENT, block, now)
+                                                       ADMIN_AGENT, block, now, unit)
             conn.execute("UPDATE wallet_proofs SET used_tx = ? WHERE account = ? AND "
                          "address = ?", (tx, account, address))
     except sqlite3.IntegrityError:
@@ -778,10 +864,11 @@ def config() -> dict:
     return {"billing": enabled(), "chain_id": s["chain_id"], "chain_name": "Robinhood Chain",
             "public_rpc": PUBLIC_RPC_URL, "explorer": EXPLORER_URL, "token": s["token"],
             "decimals": DECIMALS, "treasury": s["treasury"],
-            "tokens_per_credit": s["tokens_per_credit"],
+            **price(),
             "actions_per_credit": s["actions_per_credit"],
             "starter_credits": s["starter_credits"],
-            "min_confirmations": s["min_confirmations"]}
+            "min_confirmations": s["min_confirmations"],
+            "costs": costs()}
 
 
 async def _preflight(send, cors) -> None:
@@ -811,7 +898,7 @@ async def app(scope, receive, send) -> None:
                             cors)
 
     if path == "/billing/config":
-        return await answer(send, 200, config(), cors)
+        return await answer(send, 200, await in_thread(config), cors)
     if not enabled():
         return await answer(send, 404, error("Billing is not live yet."), cors)
 

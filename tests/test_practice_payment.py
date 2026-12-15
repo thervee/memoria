@@ -6,6 +6,7 @@ import json
 import pytest
 
 import billing
+import tokenprice
 import practice_payment as pp
 
 PAYER = "0x" + "ab" * 20
@@ -65,14 +66,14 @@ def test_same_token_treasury_chain_and_price_as_billing():
     assert pp.CHAIN_ID == billing.CHAIN_ID
     assert pp.DECIMALS == billing.DECIMALS
     assert pp.TRANSFER_TOPIC == billing.TRANSFER_TOPIC
-    assert pp.TOKENS_PER_CREDIT == billing.settings()["tokens_per_credit"]
+    assert pp.TOKENS_PER_CREDIT == tokenprice.settings()["tokens_per_credit"]
 
 
 def test_a_payment_is_counted_in_full(chain, tmp_path):
     ok = tmp_path / "ok.json"
     assert pp.main(["--credits", "2", "--rpc", "http://fake", "--ok-file", str(ok)]) == 0
     done = json.loads(ok.read_text())
-    assert done["credits"] == 2 and done["tokens"] == "20000"
+    assert done["credits"] == 2 and done["tokens"] == "17200"
     receipt = chain.receipts[done["tx_hash"]]
     # Memoria's own reading of the receipt agrees.
     mine = [t for t in billing._transfers(receipt) if t["token"] == pp.TOKEN_ADDRESS
