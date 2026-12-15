@@ -4,9 +4,13 @@
 //   In an empty folder:   npm install solc@0.8.28 @openzeppelin/contracts@5.0.2
 //   then, from there:     node <path to this repo>/contracts/build.js [contract]
 //
-// [contract] is MemoriaAnchor (the default), MemoriaOTCEscrow or test/TestToken (a token
-// for the local tests only). The tests check that each .json was built from the .sol next
-// to it.
+// [contract] is MemoriaAnchor (the default), MemoriaOTCEscrow, MemoriaStaking or
+// test/TestToken (a token for the local tests only). The tests check that each .json was
+// built from the .sol next to it.
+//
+// It also writes <contract>.standard-input.json: the exact Solidity standard-JSON input of
+// the build (compiler settings, with OpenZeppelin's files inlined), to verify the contract
+// on a block explorer with solc 0.8.28.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -16,6 +20,7 @@ const name = process.argv[2] || 'MemoriaAnchor';
 const contract = path.basename(name);
 const src = path.join(__dirname, `${name}.sol`);
 const out = path.join(__dirname, `${name}.json`);
+const standardOut = path.join(__dirname, `${name}.standard-input.json`);
 const source = fs.readFileSync(src, 'utf8');
 const settings = {
   optimizer: { enabled: true, runs: 200 },
@@ -29,6 +34,7 @@ const input = {
 };
 // (OpenZeppelin's files, from the folder this is run in)
 let openzeppelin = null;
+const imported = {};
 function findImports(file) {
   try {
     const found = require.resolve(file, { paths: [process.cwd()] });
@@ -36,7 +42,8 @@ function findImports(file) {
       openzeppelin = require(require.resolve('@openzeppelin/contracts/package.json',
         { paths: [process.cwd()] })).version;
     }
-    return { contents: fs.readFileSync(found, 'utf8') };
+    imported[file] = fs.readFileSync(found, 'utf8');
+    return { contents: imported[file] };
   } catch (e) {
     return { error: `${file} not found: run npm install @openzeppelin/contracts@5.0.2 here` };
   }
@@ -58,4 +65,8 @@ fs.writeFileSync(out, JSON.stringify({
   bytecode: `0x${c.evm.bytecode.object}`,
   deployed_bytecode: `0x${c.evm.deployedBytecode.object}`,
 }, null, 1) + '\n');
+// (the same input with every imported file inlined, in name order)
+const standard = { ...input, sources: { ...input.sources } };
+for (const file of Object.keys(imported).sort()) standard.sources[file] = { content: imported[file] };
+fs.writeFileSync(standardOut, JSON.stringify(standard, null, 1) + '\n');
 console.log(`Built ${path.basename(out)} (${c.evm.bytecode.object.length / 2} bytes).`);
