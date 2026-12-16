@@ -4,6 +4,10 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+## v0.5.4 (2026-12-16)
+
+- Memory viewer restyled to match the website.
+
 ## v0.5.3 (2026-12-16)
 
 - Staking levels (off until MEMORIA_STAKING_CONTRACT is set): accounts whose linked wallets have $MEMORIA locked in the MemoriaStaking contract on Robinhood Chain get higher limits and are processed first. Level 1 (2,000,000 $MEMORIA) keeps 4,000 memories and allows 400 saves a day, with priority processing; level 2 (8,000,000) keeps 10,000 memories and allows 1,000 saves a day, with top priority. Everyone else keeps 2,000 memories and 200 saves a day. There are no rewards. The contract has no owner or admin, its unstaking wait is fixed at 7 days, and Memoria never holds anyone's tokens: it only reads the chain, in the background. The limits drop at the next read after an unstake is requested. If the thresholds are raised, accounts keep the level they have while their stake stays at what it needed; a higher limit set by the host still wins. get_balance shows the level, the stake, the limits and the priority. New endpoints: GET /staking/config and GET /staking/level/<address> (public), and POST /staking/refresh (API key). The thresholds, limits and refresh time are settings (MEMORIA_STAKE_LEVEL1 and the others in .env.example).
