@@ -23,6 +23,7 @@ import db  # noqa: E402
 import identity  # noqa: E402
 import limits  # noqa: E402
 import memoria  # noqa: E402
+import staking  # noqa: E402
 import stuntman  # noqa: E402
 import tokenprice  # noqa: E402
 
@@ -116,12 +117,17 @@ def clean_settings(monkeypatch):
                  "MEMORIA_LONG_SAVE_ACTIONS", "MEMORIA_LONG_SAVE_CHARS",
                  "MEMORIA_SEARCH_ACTIONS", "MEMORIA_TOKEN_USD_PER_CREDIT",
                  "MEMORIA_PRICE_REFRESH_SECONDS", "MEMORIA_PRICE_AVERAGE_MINUTES",
-                 "MEMORIA_QUOTE_GRACE_MINUTES", "MEMORIA_MIN_LIQUIDITY_USD"):
+                 "MEMORIA_QUOTE_GRACE_MINUTES", "MEMORIA_MIN_LIQUIDITY_USD",
+                 "MEMORIA_STAKING_CONTRACT", "MEMORIA_STAKE_LEVEL1", "MEMORIA_STAKE_LEVEL2",
+                 "MEMORIA_L1_MAX_MEMORIES", "MEMORIA_L1_WRITES_PER_DAY",
+                 "MEMORIA_L2_MAX_MEMORIES", "MEMORIA_L2_WRITES_PER_DAY",
+                 "MEMORIA_STAKING_REFRESH_SECONDS"):
         monkeypatch.delenv(name, raising=False)
     # The tests never ask the real price sources: the feed is off, and each test starts
     # with no price in memory (a test that needs one sets a fake source).
     monkeypatch.setenv("MEMORIA_PRICE_FEED", "off")
     tokenprice.clear_cache()
+    staking.clear_cache()  # (staking is off: a test that needs it sets a contract)
     # The tests never ask the real Stuntman: a test that needs it sets a fake witness.
     stuntman.clear_cache()
     monkeypatch.setattr(stuntman, "_fetch", _no_stuntman)
@@ -130,6 +136,7 @@ def clean_settings(monkeypatch):
     yield
     limits.reset_all()
     tokenprice.clear_cache()
+    staking.clear_cache()
     db.close()
 
 

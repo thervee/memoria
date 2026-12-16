@@ -51,6 +51,7 @@ import memoria  # noqa: E402
 import otc  # noqa: E402
 import paths  # noqa: E402
 import signup  # noqa: E402
+import staking  # noqa: E402
 import tokenprice  # noqa: E402
 import viewer  # noqa: E402
 import x402pay  # noqa: E402
@@ -862,6 +863,7 @@ def build_app():
                     memoria.start_background_work()
                     backup.start()  # daily backups of memory_store
                     tokenprice.start()  # the live $MEMORIA price (only with billing on)
+                    staking.start()  # staked $MEMORIA (only with a staking contract set)
                     x402pay.enabled()  # (logs why, if x402 is on but can't start)
                     memoria.start_anchoring()  # (off unless MEMORIA_ANCHORS is set)
                     memoria.log_memory("after startup")

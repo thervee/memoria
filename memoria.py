@@ -58,6 +58,7 @@ import db
 import identity
 import limits
 import proofs
+import staking
 import walletsig
 import stuntman
 from paths import STORE
@@ -1751,9 +1752,10 @@ async def _work_once() -> bool:
             db.take_out_of_cognee(mem)  # (a removal queued here runs on the next pass)
     word_only = db.all_word_search_topics()
 
-    # 3. Send new and changed memories to Cognee (a few at a time: see RUN_SIZE).
+    # 3. Send new and changed memories to Cognee (a few at a time: see RUN_SIZE), those of
+    #    accounts with a staking level first.
     added = []
-    for mem in db.waiting_memories()[:RUN_SIZE]:
+    for mem in db.waiting_memories(staking.priority_of)[:RUN_SIZE]:
         if _under_prefixes(mem["topic"], word_only.get(account_of(mem), ())):
             async with _write_lock:  # (it went on the list meanwhile: never send it)
                 db.take_out_of_cognee(mem)

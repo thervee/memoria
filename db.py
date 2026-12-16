@@ -36,7 +36,7 @@ import sqlite3
 import sys
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import paths
@@ -48,6 +48,8 @@ SCHEMA_VERSION = 13
 # Stop sending a memory to Cognee after this many failed tries (it stays "processing"
 # and is still found by its exact words). Saving a new version gives it fresh tries.
 SYNC_GIVE_UP = 5
+# A memory waiting longer than this goes ahead of newer ones, whatever their priority.
+WAITED_LONG_MINUTES = 10
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -289,6 +291,17 @@ CREATE TABLE IF NOT EXISTS price_quotes (             -- the live $MEMORIA price
     spot    TEXT NOT NULL,                            -- dollars per $MEMORIA, from the source
     average TEXT NOT NULL,                            -- the average that sets the rate
     source  TEXT NOT NULL                             -- dexscreener or geckoterminal
+);
+CREATE TABLE IF NOT EXISTS stake_cache (              -- linked wallets' stakes (staking.py)
+    address TEXT PRIMARY KEY,                         -- lowercase 0x...
+    staked  TEXT NOT NULL,                            -- in token units, as last read
+    read_at INTEGER NOT NULL                          -- unix seconds
+);
+CREATE TABLE IF NOT EXISTS stake_grants (             -- the staking level each account reached
+    account   TEXT PRIMARY KEY,
+    level     INTEGER NOT NULL,                       -- 1 or 2
+    min_stake TEXT NOT NULL,                          -- token units that keep it: the level's
+    since     TEXT NOT NULL                           -- threshold when it was reached
 );
 """
 
@@ -733,13 +746,24 @@ def all_memories() -> list[dict]:
             query("SELECT * FROM memories ORDER BY coalesce(updated_at, created_at) DESC, id")]
 
 
-def waiting_memories() -> list[dict]:
+def waiting_memories(priority=None) -> list[dict]:
     """Memories whose latest version Cognee doesn't have yet, fewest failed tries first
     (so memories that keep failing never hold up new ones), leaving out those Memoria
-    gave up on (SYNC_GIVE_UP)."""
-    return [_to_memory(row) for row in
-            query("SELECT * FROM memories WHERE needs_sync = 1 AND attempts < ? "
-                  "ORDER BY attempts, created_at, id", (SYNC_GIVE_UP,))]
+    gave up on (SYNC_GIVE_UP).
+
+    With priority (a function: account -> number), memories with the same number of failed
+    tries go: those waiting more than WAITED_LONG_MINUTES first, then higher priority, then
+    oldest. A memory waits since its last change."""
+    rows = query("SELECT * FROM memories WHERE needs_sync = 1 AND attempts < ? "
+                 "ORDER BY attempts, created_at, id", (SYNC_GIVE_UP,))
+    if priority is not None:
+        long_ago = (datetime.now(timezone.utc)
+                    - timedelta(minutes=WAITED_LONG_MINUTES)).isoformat()
+        of = {account: priority(account) for account in {row["account"] for row in rows}}
+        rows.sort(key=lambda row: (row["attempts"],  # (ties keep the order above)
+                                   (row["updated_at"] or row["created_at"]) >= long_ago,
+                                   -of[row["account"]]))
+    return [_to_memory(row) for row in rows]
 
 
 def sync_failed(memory_id: str, error: str) -> bool:

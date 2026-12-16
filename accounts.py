@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 
 import db
 import identity
+import staking
 
 LOCAL = identity.LOCAL
 KEY_PREFIX = "mem_"
@@ -122,7 +123,11 @@ def limits(account: str) -> dict | None:
     if account == LOCAL:
         return None
     info = get_account(account) or {}
-    return {**DEFAULT_LIMITS, **info.get("limits", {})}
+    merged = {**DEFAULT_LIMITS, **info.get("limits", {})}
+    if staking.level_of(account) > 0:  # staked $MEMORIA raises limits, and never lowers one
+        for name, value in staking.limits_for(account).items():
+            merged[name] = max(merged[name], value)
+    return merged
 
 
 # ---------- API keys ----------

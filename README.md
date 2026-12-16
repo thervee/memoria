@@ -181,6 +181,15 @@ Transfers to the treasury from before billing started (`MEMORIA_CLAIM_START_BLOC
 block 121276863, that of the first payment) can never be claimed. People who paid but didn't get credits can use
 "Claim a past payment" on the pay page.
 
+**Staking levels** (`staking.py`): accounts whose linked wallets have $MEMORIA locked in the
+MemoriaStaking contract get higher limits and are processed first. Off until
+`MEMORIA_STAKING_CONTRACT` is set to the contract's address
+(`0xb8EbF01a648e54F139633C1ec74c3f1D3fD40F0b` on Robinhood Chain). Settings:
+`MEMORIA_STAKE_LEVEL1` and `MEMORIA_STAKE_LEVEL2` (whole $MEMORIA each level needs, 2000000 and
+8000000), `MEMORIA_L1_MAX_MEMORIES` (4000), `MEMORIA_L1_WRITES_PER_DAY` (400),
+`MEMORIA_L2_MAX_MEMORIES` (10000), `MEMORIA_L2_WRITES_PER_DAY` (1000) and
+`MEMORIA_STAKING_REFRESH_SECONDS` (how often the chain is read, 120).
+
 ## Paying with USDC or USDG over x402
 Any agent with a USDC wallet on Base, or a USDG wallet on Robinhood Chain, can also buy actions over
 [x402](https://x402.org) ("exact" scheme), without signing up
