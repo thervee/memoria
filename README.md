@@ -181,10 +181,37 @@ Transfers to the treasury from before billing started (`MEMORIA_CLAIM_START_BLOC
 block 121276863, that of the first payment) can never be claimed. People who paid but didn't get credits can use
 "Claim a past payment" on the pay page.
 
-**Staking levels** (`staking.py`): accounts whose linked wallets have $MEMORIA locked in the
-MemoriaStaking contract get higher limits and are processed first. Off until
-`MEMORIA_STAKING_CONTRACT` is set to the contract's address
-(`0xb8EbF01a648e54F139633C1ec74c3f1D3fD40F0b` on Robinhood Chain). Settings:
+## Staking
+Holders can lock their own $MEMORIA in the MemoriaStaking contract (`contracts/MemoriaStaking.sol`,
+at `0xb8EbF01a648e54F139633C1ec74c3f1D3fD40F0b` on Robinhood Chain) to raise their Memoria limits
+(see `staking.py`). What counts is what all the wallets linked to the account (`link_wallet`) have
+staked together.
+
+| Level | Staked $MEMORIA | Memories | Saves a day | Processing |
+|---|---|---|---|---|
+| Base (everyone) | none | 2,000 | 200 | normal |
+| 1 | 2,000,000 | 4,000 | 400 | priority |
+| 2 | 8,000,000 | 10,000 | 1,000 | top priority |
+
+Level 2 is also meant to give the right to write to shared memory, which doesn't exist yet.
+
+- **No rewards:** staking only raises limits. It pays nothing.
+- **Getting tokens back:** request an unstake, wait 7 days, then withdraw. The 7 days are fixed in the
+  contract. The limits drop soon after the request (at the next read), not 7 days later.
+- **No owner or admin:** nobody can change the contract's rules, or move, freeze or take anyone's tokens.
+- **Memoria never holds anyone's tokens** or keys: it only reads the chain. People stake, unstake and
+  withdraw from their own wallet.
+- If the thresholds are raised later, an account keeps the level it has while its stake stays at what
+  the level needed when the account reached it.
+- A higher limit the host set by hand still wins. If the stakes can't be read for 6 hours, they stop
+  counting until they can be again.
+
+`get_balance` shows the account's level, stake, limits and priority under `staking`. The website uses
+`GET /staking/config` (public), `GET /staking/level/<address>` (public; a wallet that isn't linked
+has `staked` null, because only linked wallets are read) and `POST /staking/refresh` (API key
+required; reads the account's stakes now, at most every 30 seconds).
+
+Staking is off until `MEMORIA_STAKING_CONTRACT` is set to the contract's address. Other settings:
 `MEMORIA_STAKE_LEVEL1` and `MEMORIA_STAKE_LEVEL2` (whole $MEMORIA each level needs, 2000000 and
 8000000), `MEMORIA_L1_MAX_MEMORIES` (4000), `MEMORIA_L1_WRITES_PER_DAY` (400),
 `MEMORIA_L2_MAX_MEMORIES` (10000), `MEMORIA_L2_WRITES_PER_DAY` (1000) and
@@ -416,6 +443,7 @@ about 37,000 gas, so 24 a day cost a few cents. `contracts/build.js` rebuilds
 | `db.py` | Memoria's database: where memories, agents and accounts are kept |
 | `billing.py` | Paying with $MEMORIA: balances, wallet linking, claiming payments, the pay page's endpoints |
 | `tokenprice.py` | The live $MEMORIA price, and how many $MEMORIA make 1 credit |
+| `staking.py` | Staking levels: reads linked wallets' stakes, the limits and priority they give, and the `/staking/` endpoints |
 | `anchors.py` | Hourly anchors: records each change, builds the hourly Merkle batches, posts them on chain, serves `/anchors` |
 | `contracts/` | `MemoriaAnchor.sol` (the anchor contract), its compiled `MemoriaAnchor.json` and `build.js` |
 | `walletsig.py` | Memories signed by the agent's own wallet (EIP-712): checking and showing `wallet_signature` |

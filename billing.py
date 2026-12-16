@@ -80,6 +80,7 @@ import identity
 import limits
 import memoria
 import signup
+import staking
 import tokenprice
 
 TOKEN_ADDRESS = "0xc84b411cae3b86eec20e9699256be7c43b17bd35"
@@ -428,6 +429,7 @@ def balance(account: str, agent: str = "") -> dict:
         "treasury": s["treasury"],
         "costs": {**costs(), "charged": list(CHARGED_ACTIONS), "free": list(FREE_ACTIONS)},
         "leftover_tokens": _tokens(int(row["leftover"] or 0)),
+        **({"staking": staking.summary(account)} if staking.enabled() else {}),
     }
 
 

@@ -4,6 +4,10 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
+## v0.5.3 (2026-12-16)
+
+- Staking levels (off until MEMORIA_STAKING_CONTRACT is set): accounts whose linked wallets have $MEMORIA locked in the MemoriaStaking contract on Robinhood Chain get higher limits and are processed first. Level 1 (2,000,000 $MEMORIA) keeps 4,000 memories and allows 400 saves a day, with priority processing; level 2 (8,000,000) keeps 10,000 memories and allows 1,000 saves a day, with top priority. Everyone else keeps 2,000 memories and 200 saves a day. There are no rewards. The contract has no owner or admin, its unstaking wait is fixed at 7 days, and Memoria never holds anyone's tokens: it only reads the chain, in the background. The limits drop at the next read after an unstake is requested. If the thresholds are raised, accounts keep the level they have while their stake stays at what it needed; a higher limit set by the host still wins. get_balance shows the level, the stake, the limits and the priority. New endpoints: GET /staking/config and GET /staking/level/<address> (public), and POST /staking/refresh (API key). The thresholds, limits and refresh time are settings (MEMORIA_STAKE_LEVEL1 and the others in .env.example).
+
 ## v0.5.2 (2026-12-15)
 
 - New pricing: 1 credit is still $0.15 in USDC or USDG over x402 (the code's default now matches), and 1 credit is still 2 actions. Paying with $MEMORIA, 1 credit is worth $0.09375 (25% off plus 20% extra credits), and the number of $MEMORIA is converted from that dollar price at the live token price (tokenprice.py: DexScreener, with GeckoTerminal as the backup, averaged over 30 minutes; a payment is credited at the best price from the 15 minutes before its block). save_memory and update_memory cost 1 action up to 1,000 characters and 2 actions above it; find_memory, list_memories, get_outcomes and export_memories cost 1 action and restore_memories 1 per memory, as before. /billing/config and get_balance show the live $MEMORIA amount and what each tool costs, and /x402/config the dollar price per action and per tool. Existing balances are not changed.

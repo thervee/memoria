@@ -9,6 +9,7 @@ Used by the server to slow down anyone sending too many requests:
   - per internet address and per account: requests for a new agent's API key
   - per internet address: the pay page's requests (billing.py)
   - per internet address: the OTC buyback page's requests (otc.py)
+  - per internet address: the staking page's requests (staking.py)
 
 The counts are kept in memory, so they start again when Memoria restarts. That's
 fine for slowing down spam; the daily write limits (memoria.py) are kept on disk.
@@ -84,6 +85,7 @@ key_emails_per_account = Window(_setting("MEMORIA_KEY_EMAILS_PER_ACCOUNT", 5), 8
 billing_per_ip = Window(_setting("MEMORIA_BILLING_PER_IP", 30), 60)  # pay page requests per minute
 viewer_per_ip = Window(_setting("MEMORIA_VIEWER_PER_IP", 30), 60)  # memory viewer API, per minute
 otc_per_ip = Window(_setting("MEMORIA_OTC_PER_IP", 30), 60)  # the /otc page's requests, per minute
+staking_per_ip = Window(_setting("MEMORIA_STAKING_PER_IP", 30), 60)  # staking page, per minute
 MAX_REQUEST_BYTES = _setting("MEMORIA_MAX_REQUEST_BYTES", 64_000)
 
 
@@ -150,5 +152,6 @@ def is_this_computer(ip: str) -> bool:
 
 def reset_all() -> None:
     for window in (per_ip, failed_logins, per_agent, per_account, signups_per_ip, signups_total,
-                   key_requests_per_ip, key_emails_per_account, billing_per_ip, viewer_per_ip):
+                   key_requests_per_ip, key_emails_per_account, billing_per_ip, viewer_per_ip,
+                   staking_per_ip):
         window.reset()

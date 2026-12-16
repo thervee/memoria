@@ -9,11 +9,13 @@ from pathlib import Path
 import pytest
 from eth_abi import decode, encode
 from eth_utils import keccak
+from starlette.testclient import TestClient
 
 import accounts
 import billing
 import db
 import demo
+import limits as rate_limits
 import memoria as m
 import server
 import staking
@@ -107,6 +109,12 @@ def test_the_selectors_are_the_contracts():
     assert staking.STAKED_OF_MANY == selectors["stakedOfMany"]
     assert staking.COOLDOWN == selectors["cooldown"]
     assert staking.TOTAL_STAKED == selectors["totalStaked"]
+    token = json.loads((ABI.parent / "test" / "TestToken.json").read_text(encoding="utf-8"))["abi"]
+    selectors |= {f["name"]: "0x" + keccak(text=f"{f['name']}("
+                  f"{','.join(i['type'] for i in f['inputs'])})")[:4].hex()
+                  for f in token if f["type"] == "function"}
+    assert len(staking.PAGE_SELECTORS) == 8
+    assert staking.PAGE_SELECTORS == {name: selectors[name] for name in staking.PAGE_SELECTORS}
 
 
 def test_every_linked_wallet_is_read_100_at_a_time(on):
@@ -443,3 +451,201 @@ def test_memories_of_stakers_are_processed_first(on, monkeypatch):
     waiting("staker", "globex", 1)
     assert run(m._work_once())
     assert queue() == ["base"]
+
+
+# ---------- the endpoints ----------
+
+def http(key=None, ip="203.0.113.80"):
+    """The whole server, as the website sees it (the lifespan, and so the task, isn't run)."""
+    client = TestClient(server.build_app(), client=(ip, 5000))
+    client.headers.update({"Origin": "https://www.memoriaagent.site"})
+    if key:
+        client.headers.update({"Authorization": f"Bearer {key}"})
+    return client
+
+
+def test_config_with_staking_on(on, monkeypatch):
+    monkeypatch.setenv("MEMORIA_RPC_URL", "https://example.alchemy.example/v2/SECRET-KEY")
+    answer = http().get("/staking/config")
+    assert answer.status_code == 200 and on.calls == 0
+    assert answer.headers["access-control-allow-origin"] == "https://www.memoriaagent.site"
+    assert answer.json() == {
+        "staking": True, "contract": CONTRACT.lower(),
+        "token": "0xc84b411cae3b86eec20e9699256be7c43b17bd35", "chain_id": 4663,
+        "chain_name": "Robinhood Chain",
+        "public_rpc": "https://rpc.mainnet.chain.robinhood.com",
+        "explorer": "https://robinhoodchain.blockscout.com", "decimals": 18,
+        "cooldown_seconds": None, "refresh_seconds": 120, "base": BASE,
+        "levels": [{"level": 1, "stake": "2000000", "stake_units": str(L1), **LEVEL1,
+                    "priority": "priority", "shared_memory": False},
+                   {"level": 2, "stake": "8000000", "stake_units": str(L2), **LEVEL2,
+                    "priority": "top priority", "shared_memory": True}],
+        "selectors": staking.PAGE_SELECTORS}
+    assert run(staking.refresh())
+    raise_thresholds(monkeypatch)
+    config = http().get("/staking/config").json()
+    assert config["cooldown_seconds"] == 604800
+    assert [item["stake"] for item in config["levels"]] == ["3000000", "12000000"]
+
+
+def test_the_endpoints_with_staking_off(store, devs, chain):
+    config = http().get("/staking/config").json()
+    assert config["staking"] is False and config["contract"] is None
+    assert len(config["levels"]) == 2
+    for answer in (http().get(f"/staking/level/{A}"),
+                   http(devs["acme/trader"]).post("/staking/refresh")):
+        assert answer.status_code == 404 and answer.json()["message"] == "Staking isn't open yet."
+    assert "staking" not in billing.balance("acme") and chain.calls == 0
+
+
+def test_the_level_of_a_wallet(on):
+    link(A)
+    link(B)
+    link(C, "globex")
+    on.stakes[B] = L2
+    staked(on, L1 + 5)
+    link("0x" + "d4" * 20)  # (linked since the last read)
+    calls = on.calls
+
+    def get(address):
+        answer = http().get(f"/staking/level/{address}")
+        assert answer.status_code == 200
+        assert not any(name in answer.text for name in ("acme", "globex", "trader"))
+        return answer.json()
+    # The wallet's own stake, and the level its account has from all its wallets.
+    assert get("0x" + "A1" * 20) == {
+        "address": A, "staked": "2000000", "staked_units": str(L1 + 5), "linked": True,
+        "level": 2, "updated_at": "2027-01-15T08:00:00+00:00"}
+    assert get(C) == {"address": C, "staked": "0", "staked_units": "0", "linked": True,
+                      "level": 0, "updated_at": "2027-01-15T08:00:00+00:00"}
+    not_read = {"staked": None, "staked_units": None, "updated_at": None}
+    assert get("0x" + "d4" * 20) == {"address": "0x" + "d4" * 20, "linked": True, "level": 2,
+                                     **not_read}
+    assert get("0x" + "e5" * 20) == {"address": "0x" + "e5" * 20, "linked": False, "level": 0,
+                                     **not_read}  # (unknown to Memoria)
+    db.execute("DELETE FROM wallets WHERE address = ?", (A,))
+    assert get(A) == {"address": A, "linked": False, "level": 0, **not_read}  # (unlinked)
+    assert on.calls == calls
+    for bad in ("", "0x12", "acme", A + "00"):
+        assert http().get(f"/staking/level/{bad}").status_code == 400
+
+
+def test_refresh_reads_only_the_callers_wallets_at_most_every_30_seconds(on, devs, monkeypatch):
+    link(A)
+    link(B, "globex")
+    staked(on, 0)
+    clock = [1000.0]
+    monkeypatch.setattr(rate_limits.time, "monotonic", lambda: clock[0])
+    on.stakes = {A: L1, B: L2}
+    on.batches.clear()
+    level1 = {"level": 1, "staked": "2000000", "limits": LEVEL1, "priority": "priority"}
+    client = http(devs["acme/trader"])
+    answer = client.post("/staking/refresh")
+    assert answer.status_code == 200 and answer.json() == level1
+    assert on.batches == [1] and level() == 1 and level("globex") == 0
+    assert grants() == {"acme": (1, L1)}
+
+    on.stakes[A] = L2
+    clock[0] += 29  # (another agent of the same account, and still too soon)
+    assert http(devs["acme/analyst"]).post("/staking/refresh").json() == level1
+    assert on.batches == [1]
+    assert http(devs["globex/trader"]).post("/staking/refresh").json()["level"] == 2
+    assert on.batches == [1, 1]  # (each account has its own 30 seconds)
+    clock[0] += 1
+    assert client.post("/staking/refresh").json() == {
+        "level": 2, "staked": "8000000", "limits": LEVEL2, "priority": "top priority"}
+    assert on.batches == [1, 1, 1]
+
+
+def test_refresh_needs_a_good_key(on, devs):
+    link(A)
+    for key in (None, "mem_000000000000_wrong"):
+        answer = http(key).post("/staking/refresh")
+        assert answer.status_code == 401 and "API key isn't valid" in answer.json()["message"]
+    assert http(devs["acme/trader"]).get("/staking/refresh").status_code == 405
+    accounts.create_account(demo.ACCOUNT)
+    assert http(accounts.create_key(demo.ACCOUNT, "visitor")) \
+        .post("/staking/refresh").status_code == 403
+    assert on.calls == 0
+    for _ in range(rate_limits.failed_logins.limit):
+        rate_limits.failed_logins.hit("203.0.113.81")
+    assert http(devs["acme/trader"], ip="203.0.113.81").post("/staking/refresh") \
+        .status_code == 429
+
+
+def test_a_refresh_that_fails_says_so_and_changes_nothing(on, devs):
+    link(A)
+    staked(on, L1)
+    on.batches.clear()
+    on.fail_batch = 0
+    on.stakes[A] = 0
+    answer = http(devs["acme/trader"]).post("/staking/refresh")
+    assert answer.status_code == 502 and "Couldn't read the chain" in answer.json()["message"]
+    assert level() == 1
+
+
+def test_one_accounts_refresh_doesnt_make_anothers_old_stake_count(on, devs):
+    link(A)
+    link(B, "globex")
+    on.stakes[B] = L2
+    staked(on, L1)
+    on.now += 6 * 3600
+    assert http(devs["acme/trader"]).post("/staking/refresh").json()["level"] == 1
+    assert level("globex") == 0
+    staking.clear_cache()  # (nor after a restart)
+    assert (level(), level("globex")) == (1, 0)
+
+
+def test_a_slow_background_read_never_replaces_a_newer_one(on):
+    link(A)
+    staked(on, L2)
+    old = on.now
+    on.now += 60
+    on.stakes[A] = 0
+    assert run(staking.refresh_account("acme")) and level() == 0
+    staking._store({A: L2}, old + 30)  # (read before it, finished after it)
+    assert level() == 0 and grants() == {}
+
+
+def test_a_wallet_linked_during_a_read_doesnt_end_the_grant(on, monkeypatch):
+    link(A)
+    staked(on, L1)
+    raise_thresholds(monkeypatch)
+    db.execute("UPDATE wallets SET address = ?", (B,))  # (swapped while the chain was read)
+    staking._store({A: L1}, on.now + 1)
+    assert grants() == {"acme": (1, L1)}
+    staked(on, L1, B)
+    assert level() == 1
+
+
+def test_the_staking_page_has_its_own_rate_limit(on):
+    client = http()
+    codes = [client.get("/staking/config").status_code for _ in range(31)]
+    assert codes == [200] * 30 + [429]
+    assert http(ip="203.0.113.82").get("/staking/config").status_code == 200
+
+
+def test_preflight_wrong_methods_and_unknown_paths(on):
+    pre = http().options("/staking/refresh", headers={"Access-Control-Request-Method": "POST"})
+    assert pre.status_code == 204
+    assert "authorization" in pre.headers["access-control-allow-headers"]
+    assert http().post("/staking/config").status_code == 405
+    assert http().get("/staking/other").status_code == 404
+
+
+def test_get_balance_shows_the_staking(on, devs, monkeypatch):
+    monkeypatch.setenv("MEMORIA_BILLING", "on")
+    link(A)
+    staked(on, L1)
+    calls = on.calls
+
+    class Ctx:
+        headers = {server.AGENT_HEADER: "trader", server.ACCOUNT_HEADER: "acme"}
+    expected = {"level": 1, "staked": "2000000", "limits": LEVEL1, "priority": "priority"}
+    assert run(server.get_balance(Ctx()))["staking"] == expected
+    assert http(devs["acme/trader"]).get("/billing/balance").json()["staking"] == expected
+    accounts.set_limit("globex", "writes_per_day", 700)
+    assert billing.balance("globex")["staking"] == {
+        "level": 0, "staked": "0", "limits": {**BASE, "writes_per_day": 700},
+        "priority": "normal"}
+    assert on.calls == calls

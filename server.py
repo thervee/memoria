@@ -78,7 +78,7 @@ AUTO_USE_INSTRUCTIONS = (
     "- Save at most once per task, and don't save small talk."
 )
 
-__version__ = "0.5.2"  # sent to clients when they connect (see CHANGELOG.md)
+__version__ = "0.5.3"  # sent to clients when they connect (see CHANGELOG.md)
 
 mcp = MCPServer(
     "memoria",
@@ -776,6 +776,9 @@ async def get_balance(ctx: Context) -> dict:
     find_memory, list_memories, get_outcomes and export_memories use 1 action;
     restore_memories uses 1 per memory restored; record_outcome, share_memory,
     delete_memory, get_receipt, get_balance, wallet_challenge, link_wallet and claim_payment are free.
+    When staking is on, "staking" shows your account's level (0, 1 or 2) from the $MEMORIA
+    its linked wallets have staked, how much that is, the memory and daily save limits it has
+    now, and its processing priority.
     """
     agent_id, account = _payer(ctx)
     return await _noted(account, await _billing(lambda: billing.balance(account, agent_id)))
@@ -883,6 +886,8 @@ def build_app():
             return await anchors.app(scope, receive, send)  # (public, read-only)
         if scope["type"] == "http" and otc.handles(scope["path"]):
             return await otc.app(scope, receive, send)  # (the website's /otc page)
+        if scope["type"] == "http" and staking.handles(scope["path"]):
+            return await staking.app(scope, receive, send)  # (the website's staking page)
         if scope["type"] == "http" and RECEIPT_PATH.fullmatch(scope["path"]):
             return await receipts_app(scope, receive, send)  # (needs a login, like /mcp)
         if scope["type"] == "http" and viewer.handles(scope["path"]):
