@@ -199,6 +199,37 @@ async function load() {
   }
 }
 
+// ---------- the site's header and footer (as on the website's other pages) ----------
+
+const menuButton = $(".menu-btn");
+const menu = $("#site-nav");
+function setMenu(open) {
+  menuButton.setAttribute("aria-expanded", String(open));
+  menu.classList.toggle("open", open);
+  menuButton.querySelector(".mlabel").textContent = open ? "Close" : "Menu";
+}
+const menuIsOpen = () => menuButton.getAttribute("aria-expanded") === "true";
+menuButton.addEventListener("click", () => setMenu(!menuIsOpen()));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && menuIsOpen()) { setMenu(false); menuButton.focus(); }
+});
+document.addEventListener("click", (e) => {
+  if (menuIsOpen() && !menuButton.contains(e.target) && (!menu.contains(e.target) || e.target.closest("a"))) setMenu(false);
+});
+window.addEventListener("resize", () => { if (window.innerWidth > 1230) setMenu(false); });
+
+$("[data-copy]").addEventListener("click", async (e) => {
+  const button = e.currentTarget, label = button.querySelector(".ca-copy-label");
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+    label.textContent = "Copied";
+    button.classList.add("done");
+  } catch { label.textContent = "Press Ctrl+C"; getSelection().selectAllChildren(button.previousElementSibling); }
+  setTimeout(() => { label.textContent = "Copy"; button.classList.remove("done"); }, 2000);
+});
+const year = new Date().getFullYear();
+if (year >= 2026) $("[data-year]").textContent = year;
+
 // ---------- start ----------
 
 const remembered = storedKey();

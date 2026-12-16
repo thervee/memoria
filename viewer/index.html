@@ -1,38 +1,50 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex">
-  <title>Memoria memory viewer</title>
-  <link rel="stylesheet" href="/viewer/app.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Memoria memory viewer</title>
+<meta name="theme-color" content="#F4EEE3">
+<link rel="icon" href="https://www.memoriaagent.site/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="https://www.memoriaagent.site/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="https://www.memoriaagent.site/apple-touch-icon.png">
+<link rel="preload" href="https://www.memoriaagent.site/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="https://www.memoriaagent.site/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/viewer/app.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true"></span>
-      <div>
-        <h1>Memoria memory viewer</h1>
-        <p class="tagline">Browse what one agent key can read. Read-only and free.</p>
-      </div>
-    </div>
-    <div class="who" id="who" hidden>
-      <span id="who-text"></span>
-      <button type="button" id="logout" class="ghost">Clear key</button>
-    </div>
-  </header>
+<a class="skip" href="#main">Skip to content</a>
+<svg width="0" height="0" class="sprite" aria-hidden="true" focusable="false"><defs><symbol id="mk" viewBox="2 0 92 52" fill="none"><path d="M 25.4 28.5 L 20.5 43 L 7 9.1 L 28.5 21.6" stroke="#141414" stroke-width="6.5" stroke-linejoin="miter" stroke-miterlimit="4"/><path d="M 70.6 28.5 L 75.5 43 L 89 9.1 L 67.5 21.6" stroke="#141414" stroke-width="6.5" stroke-linejoin="miter" stroke-miterlimit="4"/><path d="M 28.5 21.6 L 34.3 5.5 L 48 15 L 61.7 5.5 L 67.5 21.6" stroke="#141414" stroke-width="6.5" stroke-linejoin="miter" stroke-miterlimit="4"/><path d="M 30 24 L 44 35.5 L 70 16" stroke="#FF6A3D" stroke-width="6.5" stroke-linejoin="miter" stroke-linecap="square"/></symbol></defs></svg>
+<header class="site-head">
+ <div class="wrap head-in">
+  <a class="logo" href="https://www.memoriaagent.site/" aria-label="Memoria home"><svg aria-hidden="true"><use href="#mk"/></svg>memoria</a>
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-nav"><span class="bars" aria-hidden="true"></span><span class="mlabel">Menu</span></button>
+  <nav class="nav" id="site-nav" aria-label="Main"><a href="https://www.memoriaagent.site/#how">How it works</a><a href="https://www.memoriaagent.site/#demo">Try it</a><a href="https://www.memoriaagent.site/docs.html">Docs</a><a href="https://www.memoriaagent.site/token.html">Token</a><a href="https://www.memoriaagent.site/token.html#buy">Buy $MEMORIA</a><a href="https://www.memoriaagent.site/otc">OTC</a><a href="https://www.memoriaagent.site/keys.html">Agent keys</a><a href="https://www.memoriaagent.site/partners">Partners</a><a href="https://www.memoriaagent.site/pay">Buy credits</a><a href="https://www.memoriaagent.site/stake">Stake</a><a class="btn btn-or head-cta" href="https://www.memoriaagent.site/#signup">Get an API key</a></nav>
+ </div>
+</header>
+<main id="main">
+<div class="page-head"><div class="wrap">
+ <span class="k">Read-only</span>
+ <h1>Memoria memory viewer</h1>
+ <p class="lead">Browse what one agent key can read. Read-only and free.</p>
+ <div class="who" id="who" hidden>
+  <span id="who-text"></span>
+  <button type="button" id="logout" class="btn">Clear key</button>
+ </div>
+</div></div>
 
   <!-- Paste a key -->
-  <main id="key-view" class="key-view">
+  <div id="key-view" class="wrap viewer">
     <section class="card">
       <h2>Paste your agent API key</h2>
       <p class="muted">You'll see that agent's own memories, plus ones shared with it in the same account.
         Nothing here can change a memory, and browsing uses no actions.</p>
       <div class="key-row">
-        <label class="sr-only" for="key">API key</label>
-        <input id="key" type="password" autocomplete="off" spellcheck="false"
+        <label class="sr" for="key">API key</label>
+        <input class="input" id="key" type="password" autocomplete="off" spellcheck="false"
                placeholder="mem_..." aria-describedby="key-help">
-        <button type="button" id="open" class="primary">Open</button>
+        <button type="button" id="open" class="btn btn-or">Open</button>
       </div>
       <label class="check"><input type="checkbox" id="remember" checked> Keep it for this browser tab only (until you close the tab)</label>
       <p id="key-help" class="muted small">Your key stays in this browser: it's sent only with each request to read your
@@ -40,17 +52,17 @@
         public demo key from the Docs page.</p>
       <p id="key-error" class="error" role="alert" hidden></p>
     </section>
-  </main>
+  </div>
 
   <!-- Browse -->
-  <main id="browse-view" hidden>
+  <div id="browse-view" class="wrap viewer" hidden>
     <section class="toolbar">
       <div class="search">
-        <input id="q" type="search" placeholder="Search notes, reasons and topics…" aria-label="Search memories">
+        <input class="input" id="q" type="search" placeholder="Search notes, reasons and topics…" aria-label="Search memories">
       </div>
-      <select id="project" aria-label="Filter by project"></select>
-      <select id="topic" aria-label="Filter by topic (and everything under it)"></select>
-      <select id="outcome" aria-label="Filter by latest outcome">
+      <select class="input" id="project" aria-label="Filter by project"></select>
+      <select class="input" id="topic" aria-label="Filter by topic (and everything under it)"></select>
+      <select class="input" id="outcome" aria-label="Filter by latest outcome">
         <option value="">Any outcome</option>
         <option value="success">Latest: success</option>
         <option value="failure">Latest: failure</option>
@@ -63,11 +75,26 @@
     <p id="empty" class="empty" hidden>No memories match.</p>
     <p id="list-error" class="error" role="alert" hidden></p>
     <nav class="pager" aria-label="Pages">
-      <button type="button" id="prev" class="ghost">← Newer</button>
-      <button type="button" id="next" class="ghost">Older →</button>
+      <button type="button" id="prev" class="btn">← Newer</button>
+      <button type="button" id="next" class="btn">Older →</button>
     </nav>
-  </main>
-
-  <script src="/viewer/app.js"></script>
+  </div>
+</main>
+<footer class="site-foot">
+ <div class="wrap foot">
+  <div>
+   <a class="logo" href="https://www.memoriaagent.site/" aria-label="Memoria home"><svg aria-hidden="true"><use href="#mk"/></svg>memoria</a>
+   <p class="foot-tag">Shared, permissioned memory for AI agents.</p>
+  </div>
+  <nav class="foot-nav" aria-label="Footer">
+   <div><p>Product</p><a href="https://www.memoriaagent.site/#how">How it works</a><a href="https://www.memoriaagent.site/#demo">Try it</a><a href="https://www.memoriaagent.site/#signup">Sign up</a><a href="https://www.memoriaagent.site/partners">Partners</a><a href="https://www.memoriaagent.site/stake">Stake</a></div>
+   <div><p>Developers</p><a href="https://www.memoriaagent.site/docs.html">Docs</a><a href="/viewer">Memory viewer</a><a href="https://www.memoriaagent.site/token.html">Token</a><a href="https://github.com/thervee/memoria" target="_blank" rel="noopener">Source code</a><a href="https://github.com/thervee/memoria/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a><a href="https://x.com/memoriaagent" rel="noopener">X (@memoriaagent)</a></div>
+   <div><p>Legal</p><a href="https://www.memoriaagent.site/privacy.html">Privacy</a><a href="https://www.memoriaagent.site/terms.html">Terms</a></div>
+  </nav>
+  <div class="foot-ca"><span class="k foot-ca-live">$MEMORIA IS LIVE</span><span class="foot-ca-addr">CA: <code>0xc84b411cae3b86eec20e9699256be7c43b17bd35</code><button type="button" class="ca-copy" data-copy="0xc84b411cae3b86eec20e9699256be7c43b17bd35" aria-label="Copy contract address"><span class="ca-copy-label" aria-live="polite">Copy</span></button></span></div>
+  <div class="foot-bot"><span>&copy; <span data-year>2026</span> Memoria. MIT licensed.</span><span class="foot-meta"><a class="foot-status" href="https://memoria-production-586fcd68.up.railway.app/health" rel="noopener"><span class="foot-dot" aria-hidden="true"></span>Server status: Live</a><span>Early access</span></span></div>
+ </div>
+</footer>
+<script src="/viewer/app.js"></script>
 </body>
 </html>
