@@ -94,6 +94,8 @@ code{font-family:var(--mono);font-size:.88em;-webkit-box-decoration-break:clone;
 .foot-nav p{font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
 .foot-nav a{display:flex;align-items:center;min-height:40px;font-weight:600;text-decoration:none}
 .foot-nav a:hover{text-decoration:underline}
+.foot-x svg{box-sizing:content-box;padding:3px 0 2px;border-bottom:1.5px solid transparent}
+.foot-x:hover svg{border-bottom-color:currentColor}   /* (the logo's underline, like the text links) */
 .foot-bot{grid-column:1/-1;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;border-top:1px solid #cfc5b2;padding-top:20px;font-size:14px;color:var(--muted)}
 
 
@@ -160,13 +162,6 @@ code{font-family:var(--mono);font-size:.88em;-webkit-box-decoration-break:clone;
 .pager{display:flex;justify-content:space-between;gap:12px;margin-top:20px}
 .pager .btn:disabled{opacity:.45;cursor:not-allowed}
 
-/* Narrower screens: a little less space between the menu's links so they fit on one line */
-@media (max-width:1600px){
-  .nav a:not(.head-cta){padding:10px 9px}
-}
-@media (max-width:1320px){
-  .nav a:not(.head-cta){padding:10px 6px}
-}
 /* ---------- Menu collapses (below the width the full menu needs) ---------- */
 @media (max-width:1230px){
   .menu-btn{display:inline-flex}
