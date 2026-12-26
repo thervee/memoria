@@ -4,7 +4,12 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
-- Decisions linked to a signed policy: save_memory takes an optional policy_id, the ID of a policy memory (signed by a linked wallet, with a valid_until end date that hasn't passed) that the decision follows. The policy's ID, version, content hash, signer and end date become part of the decision's signed content, and so of its hourly anchor; results show them as "policy" with "active" or "expired". A policy that can't be used is refused before anything is saved or charged. A wallet-signed decision must have source "memoria-policy:<policy_id>". The decision's receipt carries the policy's own receipt, so it still proves the policy after it's updated or deleted, and receipts.py checks it ("policy link", "policy" and "policy in date"). Updates, export and restore keep the link. Memories without a policy, their signatures and their receipts are unchanged. Database version 14 adds the policy_link column.
+## v0.6.0: Signed Policies & Receipts (2026-12-26)
+
+- Signed agent policies: a policy is a memory signed by the owner's wallet, with a valid_until end date. save_memory takes an optional policy_id, and the policy's ID, version, content hash, signer and end date become part of the decision's signed content, and so of its hourly Merkle anchor on Robinhood Chain. A policy that can't be used (not wallet-signed, expired or not readable by the agent) is refused before anything is saved or charged. A wallet-signed decision must have source "memoria-policy:<policy_id>". Memories without a policy are unchanged. Database version 14 adds the policy_link column.
+- Linked decision receipts: get_receipt returns the decision's receipt with a snapshot of the policy's own receipt, so it still proves the policy after it's updated or deleted. receipts.py checks the policy, the link and the end date ("policy", "policy link" and "policy in date"), offline and against Robinhood Chain.
+- Sign a Policy page: connect a wallet, write the rules, sign them and save them as a policy at https://www.memoriaagent.site/policy.
+- Receipt & Policy Verifier: anyone can check a receipt and the policy it follows in their browser, with no API key, at https://www.memoriaagent.site/receipts.
 
 ## v0.5.4 (2026-12-16)
 
