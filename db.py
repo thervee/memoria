@@ -44,7 +44,7 @@ import proofs
 
 HERE = Path(__file__).resolve().parent
 DB_FILE = paths.STORE / "memoria.db"
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 # Stop sending a memory to Cognee after this many failed tries (it stays "processing"
 # and is still found by its exact words). Saving a new version gives it fresh tries.
 SYNC_GIVE_UP = 5
@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS memories (
     unverified_origin TEXT,                     -- JSON: restored from a file signed by an agent
                                                 -- not on this server (what the file claimed)
     valid_until   TEXT,                         -- UTC time the memory goes stale (none: never)
+    policy_link   TEXT,                         -- JSON: the signed policy a decision follows,
+                                                -- with that policy's receipt (none: no policy)
     project       TEXT NOT NULL DEFAULT 'default', -- keeps one repo's or product's memories apart
     proof         TEXT,                         -- the source is checkable proof (proofs.py)
     wallet_signature TEXT                       -- JSON: the agent's own wallet signature
@@ -307,10 +309,10 @@ CREATE TABLE IF NOT EXISTS stake_grants (             -- the staking level each 
 
 MEMORY_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence", "note",
                  "reason", "source", "updated_at", "updated_by", "visibility", "shared_with", "share_expires_at",
-                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "project", "proof", "wallet_signature", "needs_sync", "sync_version", "processed", "added_version",
+                 "signature", "history", "restored_from", "unverified_origin", "valid_until", "project", "proof", "wallet_signature", "policy_link", "needs_sync", "sync_version", "processed", "added_version",
                  "data_id", "dataset_id")
 JSON_FIELDS = {"shared_with": [], "signature": None, "history": [], "unverified_origin": None,
-               "wallet_signature": None}
+               "wallet_signature": None, "policy_link": None}
 TRUE_FALSE_FIELDS = ("needs_sync", "processed")
 
 # One connection per process, used by one thread at a time.
@@ -378,6 +380,9 @@ def connection() -> sqlite3.Connection:
             # Memories signed by the agent's own wallet (walletsig.py); older ones have none.
             if "wallet_signature" not in memory_columns:
                 conn.execute("ALTER TABLE memories ADD COLUMN wallet_signature TEXT")
+            # Version 14 links a decision to a signed policy; older memories have no link.
+            if "policy_link" not in memory_columns:
+                conn.execute("ALTER TABLE memories ADD COLUMN policy_link TEXT")
             # x402 payments record their token too; older ones (all USDC on Base) have none.
             x402_columns = {row[1] for row in conn.execute("PRAGMA table_info(x402_payments)")}
             for column in ("token", "token_address"):

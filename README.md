@@ -408,6 +408,28 @@ verifies), with `"signature_type": "wallet"`; memories without one show `"signat
 Memoria's own signature stays on every memory. The `memoria-agent` npm tool can do all of this
 for you (`memoria-agent wallet`).
 
+### Decisions that follow a signed policy (optional)
+A **policy** is an ordinary memory holding the owner's rules, signed by a linked wallet
+(`wallet_signature`) and with an end date (`valid_until`). A decision can point to it:
+
+- `save_memory` takes an optional `policy_id`: the ID of the policy memory this decision follows.
+  Left out, everything works exactly as before.
+- The policy must be one you can read (yours, or shared with you by another agent in your account),
+  its current version signed by a wallet and still verified, with an end date that hasn't passed. It
+  can't be of unverified origin or follow a policy itself. Otherwise the save is refused, and nothing
+  is saved or charged.
+- The decision keeps the policy's ID, version, content hash, wallet address and end date. They are
+  part of its signed content, so they are also in its hourly anchor. Results show them as `policy`,
+  with `policy_status`: `active`, or `expired` once the end date (UTC) has passed.
+- With `wallet_signature` too, `source` must be exactly `memoria-policy:<policy_id>`, so the wallet
+  signs which policy the decision follows. The same goes for a wallet-signed update of it.
+- The link can't be changed or removed: `update_memory` keeps it, and so do export and restore.
+- The decision's receipt includes the policy's own receipt as it was when the decision was saved, so
+  it still proves the policy after the policy is updated or deleted. Anyone who can read the decision
+  can therefore read the policy's text in that receipt. `python receipts.py verify <file>` checks
+  three more things: the decision names this policy (`policy link`), the policy's own receipt checks
+  out (`policy`), and the decision was saved before the policy's end date (`policy in date`).
+
 ### Hourly anchors (off by default)
 Signatures prove who wrote a memory; anchors prove when a version existed, and that none was quietly
 dropped or rewritten later. With `MEMORIA_ANCHORS=dry-run` or `on`, every new version (save or

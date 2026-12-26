@@ -50,6 +50,7 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from uuid import UUID
 
 import accounts
@@ -58,6 +59,7 @@ import db
 import identity
 import limits
 import proofs
+import receipts
 import staking
 import walletsig
 import stuntman
@@ -727,6 +729,9 @@ def _signed_content(mem: dict) -> bytes:
         content["project"] = mem["project"]  # is left out, so older signatures still match)
     if account_of(mem) != LOCAL:  # (left out for "local", so older signatures still match)
         content["account"] = account_of(mem)
+    if mem.get("policy_link"):  # (likewise: only a decision linked to a policy signs one)
+        content["policy"] = {name: mem["policy_link"][f"policy_{name}"] for name in
+                             ("id", "version", "sha256", "signer", "valid_until")}
     return ("memoria-memory-v1|" + json.dumps(content, sort_keys=True, ensure_ascii=False,
                                               separators=(",", ":"))).encode("utf-8")
 
@@ -829,6 +834,12 @@ def _public(mem: dict) -> dict:
         "word_search_only": (mem["word_search_only"] if "word_search_only" in mem
                              else topic_is_word_search_only(account_of(mem), mem.get("topic"))),
         "stale": is_stale(mem),
+        # The signed policy this decision follows, as it was when the decision was saved
+        # (get_receipt has its proof). Left out for a memory without one.
+        **({"policy": {**{f: mem["policy_link"][f] for f in POLICY_FIELDS},
+                       "policy_status": "expired" if is_stale(
+                           {"valid_until": mem["policy_link"]["policy_valid_until"]})
+                       else "active"}} if mem.get("policy_link") else {}),
         # True while the background worker is still adding it to Cognee's search.
         "processing": bool(mem.get("needs_sync")),
         # For a memory loaded with restore_memories: the exported memory it came from.
@@ -912,14 +923,112 @@ def _wallet_nonce(wallet: dict) -> None:
         raise MemoriaError(str(e)) from None
 
 
+# ---------- decisions linked to a signed policy ----------
+
+# What a decision's policy_link holds, besides the policy's receipt ("policy_receipt").
+POLICY_FIELDS = ("policy_id", "policy_version", "policy_sha256", "policy_signer",
+                 "policy_valid_until")
+POLICY_SOURCE = "memoria-policy:"  # + the policy's ID: a wallet-signed decision's source
+
+
+def _policy_link(policy_id, agent_id: str, account: str) -> dict:
+    """Check the policy a new decision follows, and what the decision stores about it: which
+    version (its number and hash), the wallet that signed it, its end date and its receipt,
+    which still proves the policy once it's updated or deleted. Call while holding the
+    write lock, before anything is used or written."""
+    if not isinstance(policy_id, str) or not MEMORY_ID_SHAPE.fullmatch(policy_id):
+        raise MemoriaError("policy_id must be a memory ID, like 'mem-' and 32 lowercase hex "
+                           "characters.")
+    policy = db.get_memory(policy_id)
+    if policy is None or not can_see(policy, agent_id, account):  # (never says which)
+        raise MemoriaError(f"No policy with ID '{policy_id}' that you can read.")
+    wallet = walletsig.verification(policy)
+    if wallet is None:
+        raise MemoriaError(f"Memory '{policy_id}' can't be used as a policy: its current "
+                           "version isn't signed by a wallet (save it with wallet_signature).")
+    if policy.get("unverified_origin"):
+        raise MemoriaError(f"Memory '{policy_id}' can't be used as a policy: it's of "
+                           "unverified origin.")
+    if wallet["verification"] != "verified":
+        raise MemoriaError(f"Memory '{policy_id}' can't be used as a policy: its wallet "
+                           f"signature is NOT verified ({wallet['verification_detail']}).")
+    if not policy.get("valid_until"):
+        raise MemoriaError(f"Memory '{policy_id}' can't be used as a policy: it has no "
+                           "valid_until end date.")
+    if is_stale(policy):
+        raise MemoriaError(f"The policy '{policy_id}' expired at {policy['valid_until']} (UTC).")
+    if policy.get("policy_link"):
+        raise MemoriaError(f"Memory '{policy_id}' can't be used as a policy: it follows a "
+                           "policy itself.")
+    version, content = len(policy.get("history") or []) + 1, _signed_content(policy)
+    receipt = anchors.receipt(policy_id, version, content, policy.get("signature"),
+                              policy["wallet_signature"])
+    # The decision's receipt is only worth something if the policy's own proof checks out
+    # offline (e.g. a restored copy's wallet signature names the agent it was copied from).
+    result = receipts.verify_receipt(receipt, check_chain=False)
+    if not result["ok"]:
+        failed = "; ".join(c["detail"] for c in result["checks"] if not c["ok"])
+        raise MemoriaError(f"Memory '{policy_id}' can't be used as a policy: its receipt "
+                           f"doesn't check out ({failed}).")
+    return {"policy_id": policy_id, "policy_version": version,
+            "policy_sha256": sha256(content).hexdigest(),
+            "policy_signer": wallet["address"].lower(),
+            "policy_valid_until": policy["valid_until"], "policy_receipt": receipt}
+
+
+def _policy_source(mem: dict) -> None:
+    """A wallet signs a memory's source but not its policy_link, so a wallet-signed decision
+    must name its policy there: then the wallet is committed to the policy too."""
+    wanted = POLICY_SOURCE + mem["policy_link"]["policy_id"]
+    if mem.get("source") != wanted:
+        raise MemoriaError(f"A wallet-signed decision that follows a policy must have source "
+                           f"exactly '{wanted}', so the wallet signs which policy it follows.")
+
+
+def _policy_link_ok(link) -> bool:
+    """True if an exported memory's policy_link has the shape _policy_link makes, and its
+    receipt is of that same policy version."""
+    if not isinstance(link, dict) or set(link) != {*POLICY_FIELDS, "policy_receipt"}:
+        return False
+    policy_id, version, digest, signer, valid_until = (link[f] for f in POLICY_FIELDS)
+    receipt = link["policy_receipt"]
+    try:
+        _when(valid_until)
+        return (MEMORY_ID_SHAPE.fullmatch(policy_id) is not None
+                and type(version) is int and version >= 1
+                and re.fullmatch(r"0x[0-9a-f]{40}", signer) is not None
+                and receipt["type"] == receipts.RECEIPT_TYPE
+                and (receipt["memory_id"], receipt["version"]) == (policy_id, version)
+                and sha256(receipt["signed_content"].encode("utf-8")).hexdigest() == digest
+                == receipt["content_sha256"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def _receipt_policy(link: dict) -> dict:
+    """The "policy" part of a decision's receipt: the link, and the policy's receipt as
+    stored, with its proof and on-chain transaction as they are now."""
+    receipt = link["policy_receipt"]
+    now = anchors.receipt(link["policy_id"], link["policy_version"],
+                          receipt["signed_content"].encode("utf-8"),
+                          receipt.get("server_signature"), receipt.get("wallet_signature"))
+    if now["leaf"]:  # (its change is still recorded; if not, the stored receipt stays as it is)
+        receipt = {**receipt, **{k: now[k] for k in ("leaf", "anchor", "status",
+                                                     "status_detail")}}
+    return {**{f: link[f] for f in POLICY_FIELDS}, "receipt": receipt}
+
+
 async def save_memory(agent_id: str, note: str, reason: str, topic: str,
                       confidence: str = "medium", visibility: str = "private",
                       shared_with: list[str] | None = None, account: str = LOCAL,
                       source: str | None = None, valid_until: str | None = None,
-                      project: str | None = None, wallet_signature=None) -> dict:
+                      project: str | None = None, wallet_signature=None,
+                      policy_id: str | None = None) -> dict:
     agent_id = await asyncio.to_thread(check_agent, agent_id, account)
     who = identity.principal(account, agent_id)
     wallet = _wallet_signature(wallet_signature)
+    if isinstance(policy_id, str) and not policy_id.strip():
+        policy_id = None  # (empty: no policy)
     visibility, shared_with = _check_sharing(visibility, shared_with, agent_id)
     source = _check_source(source)
     valid_until = _check_valid_until(valid_until)
@@ -949,6 +1058,11 @@ async def save_memory(agent_id: str, note: str, reason: str, topic: str,
         raise MemoriaError(_WALLET_AND_SECRET)
     _sign(mem, who)  # prove this agent wrote it
     def in_database():  # (run in a worker thread, so other requests aren't held up)
+        if policy_id is not None:  # (before the nonce and quota: a refused link uses nothing)
+            mem["policy_link"] = _policy_link(policy_id, agent_id, account)
+            if wallet:
+                _policy_source(mem)
+            _sign(mem, who)  # the policy is part of what's signed
         if wallet:  # (before the quota: a refused signature uses nothing)
             mem["wallet_signature"] = _wallet_check(wallet, walletsig.memory_message(
                 mem, wallet["signed_at"], wallet["nonce"]), account, agent_id)
@@ -1440,6 +1554,8 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
                 "Memories shared with you are read-only: save your own memory instead."
             )
         signed = None
+        if wallet and mem.get("policy_link"):
+            _policy_source(mem)
         if wallet:  # the new version as it will be stored, checked before the quota
             after = {**mem, "note": new_note, "reason": reason,
                      **({"confidence": confidence} if confidence else {}),
@@ -1500,12 +1616,17 @@ async def update_memory(agent_id: str, memory_id: str, new_note: str, reason: st
 def _version_receipt(mem: dict, version: int, salt: str | None = None) -> dict:
     """The receipt for one version of this memory (anchors.receipt). The current version's
     signed bytes and Memoria's signature are included; an older version's aren't kept, so
-    its receipt has only the leaf, the proof and the wallet signature, if it had one."""
+    its receipt has only the leaf, the proof and the wallet signature, if it had one. A
+    decision that follows a policy also has "policy": which policy, and its receipt."""
     if version == len(mem.get("history") or []) + 1:
-        return anchors.receipt(mem["id"], version, _signed_content(mem), mem.get("signature"),
-                               mem.get("wallet_signature"), salt)
-    old = mem["history"][version - 1]
-    return anchors.receipt(mem["id"], version, None, None, old.get("wallet_signature"))
+        receipt = anchors.receipt(mem["id"], version, _signed_content(mem),
+                                  mem.get("signature"), mem.get("wallet_signature"), salt)
+    else:
+        old = mem["history"][version - 1]
+        receipt = anchors.receipt(mem["id"], version, None, None, old.get("wallet_signature"))
+    if mem.get("policy_link"):
+        receipt["policy"] = _receipt_policy(mem["policy_link"])
+    return receipt
 
 
 def _save_receipt(mem: dict, leaf: dict | None) -> dict | None:
@@ -1837,7 +1958,9 @@ EXPORT_FIELDS = ("id", "account", "agent_id", "created_at", "topic", "confidence
                  # origin must never come back "verified" after an export and a restore.
                  "restored_from", "unverified_origin", "valid_until", "project",
                  # The agent's own wallet signature, kept unchanged (walletsig.py).
-                 "wallet_signature")
+                 "wallet_signature",
+                 # The signed policy a decision follows, kept unchanged (it's signed too).
+                 "policy_link")
 ORIGIN_KEYS = ("signed_by", "claimed_memory_id", "claimed_created_at", "claimed_updated_at")
 OUTCOME_EXPORT_FIELDS = ("agent_id", "result", "note", "recorded_at", "signature")
 # The most memories one restore request can hold: even the smallest exported memory takes
@@ -1956,6 +2079,8 @@ def _check_exported_memory(mem: dict, account: str, agent: str) -> str | None:
             or not all(value is None or (isinstance(value, str) and len(value) <= 200)
                        for value in origin.values())):
         return "its unverified_origin isn't valid"
+    if mem.get("policy_link") is not None and not _policy_link_ok(mem["policy_link"]):
+        return "its policy_link isn't valid"
     try:  # (any text in it, its history included, must be storable)
         json.dumps(mem, ensure_ascii=False).encode("utf-8")
     except (UnicodeEncodeError, TypeError, ValueError):

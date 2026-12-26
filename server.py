@@ -310,7 +310,8 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
                       confidence: str = "medium", visibility: str = "private",
                       shared_with: list[str] | None = None, source: str | None = None,
                       valid_until: str | None = None, project: str | None = None,
-                      wallet_signature: dict | None = None) -> dict:
+                      wallet_signature: dict | None = None,
+                      policy_id: str | None = None) -> dict:
     """Save a note or decision to long-term memory, with the reason behind it.
 
     Add a source whenever you can, so readers can check the claim itself, not just who
@@ -348,6 +349,10 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
             stores it unchanged and shows it with the memory, so anyone can check it against
             the wallet's address without trusting Memoria. Left out, Memoria signs the memory
             for you, as always. See walletsig.py for the exact fields.
+        policy_id: Optional: the ID of a policy memory this decision follows. The policy must
+            be one you can read, signed by a linked wallet, with a valid_until end date that
+            hasn't passed. With wallet_signature too, source must be exactly
+            "memoria-policy:<policy_id>", so your wallet signs the link as well.
     """
     agent_id, account = _writer(ctx)
     await _run(_valid_until_ok(valid_until))  # a bad date is refused before any charge
@@ -357,7 +362,7 @@ async def save_memory(note: str, reason: str, topic: str, ctx: Context,
     return await _charged(account, agent_id, "save_memory", lambda: memoria.save_memory(
         agent_id, note, reason, topic, confidence, visibility, shared_with, account=account,
         source=source, valid_until=valid_until, project=project,
-        wallet_signature=wallet_signature), size=size)
+        wallet_signature=wallet_signature, policy_id=policy_id), size=size)
 
 
 async def _valid_until_ok(valid_until):

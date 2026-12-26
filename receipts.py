@@ -24,6 +24,15 @@ or from Python: receipts.verify_receipt(receipt). What is checked:
               logged Anchored(batch, root) for this batch and root (the chain's own record,
               read from an RPC you choose).
 
+A decision that follows a wallet-signed policy also has "policy" in its receipt, and then:
+
+  policy link     the decision's signed content names this policy: its ID, version, hash,
+                  signer and end date. If a wallet signed the decision, the source it signed
+                  is "memoria-policy:<policy_id>".
+  policy          the policy's own receipt, kept inside this one, passes the checks above, and
+                  the policy's wallet signed that version.
+  policy in date  the decision was made (its created_at) before the policy's end date.
+
 Only this file's imports are needed (eth_utils, eth_account and cryptography), not the rest
 of Memoria.
 """
@@ -31,6 +40,7 @@ import base64
 import json
 import sys
 import urllib.request
+from datetime import datetime
 from hashlib import sha256
 
 from eth_utils import keccak
@@ -44,6 +54,7 @@ PUBLIC_RPCS = {4663: "https://rpc.mainnet.chain.robinhood.com", 8453: "https://m
 # What the wallet signs (walletsig.memory_message) against the signed content's fields.
 WALLET_FIELDS = (("topic", "topic"), ("note", "note"), ("reason", "reason"),
                  ("confidence", "confidence"))
+POLICY_SOURCE = "memoria-policy:"  # + the policy's ID: a wallet-signed decision's source
 
 
 def _check(checks: list, name: str, ok: bool, detail: str) -> bool:
@@ -143,10 +154,27 @@ def verify_receipt(receipt: dict, rpc_url: str | None = None, check_chain: bool 
     """Check a receipt. Returns {"ok", "status", "checks": [{"check", "ok", "detail"}],
     "summary"}. ok is True only when every check that could be made passed; checks that
     can't be made yet (e.g. no batch) are left out and named in the summary."""
-    checks, skipped = [], []
     if not isinstance(receipt, dict) or receipt.get("type") != RECEIPT_TYPE:
+        checks = []
         _check(checks, "receipt", False, "this isn't a Memoria receipt")
         return {"ok": False, "status": None, "checks": checks, "summary": "not a receipt"}
+    checks, skipped, fields = _check_version(receipt, rpc_url, check_chain, rpc)
+    if "policy" in receipt:  # (only a decision that follows a policy)
+        _check_policy(checks, skipped, receipt, fields, rpc_url, check_chain, rpc)
+
+    ok = bool(checks) and all(c["ok"] for c in checks)
+    failed = [c["check"] for c in checks if not c["ok"]]
+    summary = ("Every check passed." if ok else "FAILED: " + ", ".join(failed) + ".") if checks \
+        else "Nothing could be checked."
+    if skipped:
+        summary += " Not checked: " + "; ".join(skipped) + "."
+    return {"ok": ok, "status": receipt.get("status"), "checks": checks, "summary": summary}
+
+
+def _check_version(receipt: dict, rpc_url, check_chain: bool, rpc) -> tuple:
+    """The checks every receipt gets: (checks, what couldn't be checked, the signed content's
+    fields or None)."""
+    checks, skipped = [], []
     memory_id, version = receipt.get("memory_id"), receipt.get("version")
     content_sha = receipt.get("content_sha256")
     text = receipt.get("signed_content")
@@ -254,14 +282,74 @@ def verify_receipt(receipt: dict, rpc_url: str | None = None, check_chain: bool 
                 else:
                     for post in posts:
                         _chain_post(checks, post, anchor, rpc_url, rpc)
+    return checks, skipped, fields
 
-    ok = bool(checks) and all(c["ok"] for c in checks)
-    failed = [c["check"] for c in checks if not c["ok"]]
-    summary = ("Every check passed." if ok else "FAILED: " + ", ".join(failed) + ".") if checks \
-        else "Nothing could be checked."
-    if skipped:
-        summary += " Not checked: " + "; ".join(skipped) + "."
-    return {"ok": ok, "status": receipt.get("status"), "checks": checks, "summary": summary}
+
+def _check_policy(checks: list, skipped: list, receipt: dict, fields: dict | None, rpc_url,
+                  check_chain: bool, rpc) -> None:
+    """The checks for a decision that follows a policy (fields: its signed content's)."""
+    policy = receipt["policy"] if isinstance(receipt["policy"], dict) else {}
+    policy_id, signer = policy.get("policy_id"), policy.get("policy_signer")
+    ends = policy.get("policy_valid_until")
+    has_content = receipt.get("signed_content") is not None
+
+    # policy link: the decision (and its wallet, if one signed it) names this policy
+    wallet = receipt.get("wallet_signature")
+    named = {name: policy.get(f"policy_{name}") for name in
+             ("id", "version", "sha256", "signer", "valid_until")}
+    if not has_content:
+        skipped.append("that the decision's content names this policy, and its date (this "
+                       "receipt has no signed content)")
+    if has_content and (fields is None or fields.get("policy") != named):
+        _check(checks, "policy link", False, "the decision's signed content doesn't name this "
+                                             "policy")
+    elif wallet and (((wallet.get("typed_data") or {}).get("message") or {}).get("source")
+                     != f"{POLICY_SOURCE}{policy_id}"):
+        _check(checks, "policy link", False, "the wallet that signed the decision didn't sign "
+                                             "this policy as its source")
+    elif has_content or wallet:
+        _check(checks, "policy link", True, f"the decision follows policy {policy_id}, version "
+                                            f"{policy.get('policy_version')}")
+
+    # policy: its own receipt, checked in full
+    own = policy.get("receipt")
+    problem = None
+    if not isinstance(own, dict) or own.get("type") != RECEIPT_TYPE:
+        problem = "it has no receipt"
+    elif (own.get("memory_id"), own.get("version")) != (policy_id, policy.get("policy_version")):
+        problem = "its receipt is another memory's or version's"
+    elif own.get("content_sha256") != policy.get("policy_sha256"):
+        problem = "its receipt has a different content hash"
+    elif "policy" in own:
+        problem = "it follows a policy itself"
+    else:
+        own_checks, own_skipped, own_fields = _check_version(own, rpc_url, check_chain, rpc)
+        passed = [c["check"] for c in own_checks if c["ok"]]
+        failed = [f"{c['check']}: {c['detail']}" for c in own_checks if not c["ok"]]
+        if failed:
+            problem = "; ".join(failed)
+        elif not {"content", "memoria", "wallet"} <= set(passed):
+            problem = "its receipt has no signed content or no wallet signature"
+        elif (own["wallet_signature"].get("address") or "").lower() != signer:
+            problem = "another wallet signed it"
+        elif own_fields.get("valid_until") != ends:
+            problem = "it has a different end date"
+        else:
+            skipped.extend(f"for the policy, {what}" for what in own_skipped)
+    _check(checks, "policy", problem is None, problem or
+           f"version {policy.get('policy_version')} signed by wallet {signer} (passed: "
+           f"{', '.join(passed)})")
+
+    # policy in date: the decision was made before the policy ended
+    if has_content:
+        made = (fields or {}).get("created_at")
+        try:
+            in_date = datetime.fromisoformat(made) <= datetime.fromisoformat(ends)
+        except (TypeError, ValueError):  # (missing, not a date, or without a time zone)
+            in_date = False
+        _check(checks, "policy in date", in_date,
+               f"decided {made}, policy valid until {ends}" if in_date else
+               f"the decision ({made}) wasn't made by the policy's end date ({ends})")
 
 
 def _main(argv: list[str]) -> int:
