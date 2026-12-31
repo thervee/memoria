@@ -77,7 +77,8 @@ EXPECTED_AUTO_USE = (
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
     "- When working in a named project, pass project (e.g. the folder or git repo name) on "
-    "start_context, find_memory and save_memory; otherwise memories go in default.\n"
+    "start_context, find_memory and save_memory. If you leave project out, start_context "
+    "includes every project, but save_memory saves to default.\n"
     "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
     "- Save at most once per task, and don't save small talk."
 )

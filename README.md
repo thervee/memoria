@@ -81,7 +81,10 @@ Every memory is labelled with: the agent ID that wrote it, when it was saved or 
 
 **Starting a session.** Memoria tells every connected agent to call `start_context` once when a
 session starts, so it begins with what it already knows without having to think of a question.
-- It picks from the memories the agent may read: ones that helped before (more signed `success` than
+- Active policies always come first: memories signed by a wallet, with an end date still ahead, that
+  pass the same checks as `save_memory`'s `policy_id`. When a `project` is given, active policies in
+  the `default` project are included too, as that's where the Sign a Policy page saves them.
+- Then it picks from the memories the agent may read: ones that helped before (more signed `success` than
   `failure` outcomes, and the latest one a `success`), high-confidence facts, recent decisions and
   memories shared with it. Places left over are filled with its most recent memories.
 - A memory counts as a decision when it follows a signed policy, or when its topic or note says so
@@ -89,7 +92,7 @@ session starts, so it begins with what it already knows without having to think 
 - Memories past their `valid_until` (UTC) and expired shares are left out.
 - At most 15 memories and 24,000 characters in all. A memory that doesn't fit is left out, never cut
   short, and `more_available` says there is more to find with `find_memory`.
-- Each memory has the same fields as in `find_memory`, plus `included_because` (`helped_before`,
+- Each memory has the same fields as in `find_memory`, plus `included_because` (`active_policy`, `helped_before`,
   `high_confidence`, `recent_decision`, `shared_with_you` or `recent`).
 
 **Outcomes** show whether a memory actually helped. `find_memory` and `list_memories` show an outcome

@@ -4,7 +4,7 @@ All notable changes to Memoria are listed here, newest first.
 
 ## Unreleased
 
-- start_context: a new tool that gives an agent its most important memories in one call at the start of a session: ones that helped before, high-confidence facts, recent decisions and memories shared with it, then its most recent ones if there is room. At most 15 memories and 24,000 characters; stale memories and expired shares are left out. Each memory has the same fields as in find_memory, plus "included_because". It costs 1 action, like find_memory and list_memories. The instructions every agent gets when it connects now say to call start_context once per session, then find_memory only for what it didn't include. No database change.
+- start_context: a new tool that gives an agent its most important memories in one call at the start of a session: active wallet-signed policies first, then ones that helped before, high-confidence facts, recent decisions and memories shared with it, then its most recent ones if there is room. At most 15 memories and 24,000 characters; stale memories and expired shares are left out. Each memory has the same fields as in find_memory, plus "included_because". It costs 1 action, like find_memory and list_memories. The instructions every agent gets when it connects now say to call start_context once per session, then find_memory only for what it didn't include. No database change.
 
 ## v0.6.0: Signed Policies & Receipts (2026-12-26)
 

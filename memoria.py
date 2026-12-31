@@ -1244,13 +1244,14 @@ async def list_memories(agent_id: str, topic: str | None = None, saved_by: str |
 # ---------- start_context: the memories to start a session with ----------
 #
 # A small pack picked from the memories this agent may read, using the same query and
-# permission check as list_memories. Each group below gets its places first; places that
-# are left over are filled from the groups in the same order, then with recent memories.
+# permission check as list_memories. Active signed policies always come first. Then each
+# group below gets its places; places that are left over are filled from the groups in the
+# same order, then with recent memories.
 
 START_MAX_ITEMS = 15
 START_MAX_CHARS = 24_000  # all the memories together, as JSON (about 6,000 tokens)
 START_POOL = 100          # how many of each group's newest memories are looked at
-START_PLACES = {"helped_before": 4, "high_confidence": 5, "recent_decision": 3,
+START_PLACES = {"active_policy": START_MAX_ITEMS, "helped_before": 4, "high_confidence": 5, "recent_decision": 3,
                 "shared_with_you": 3, "recent": 0}
 DECISION_WORDS = re.compile(r"\b(decisions?|decided?|decides|chose|chosen|agreed)\b", re.I)
 
@@ -1262,6 +1263,16 @@ def _is_decision(mem: dict) -> bool:
                 or DECISION_WORDS.search(f"{mem['topic']}\n{mem['note']}"))
 
 
+def _is_active_policy(mem: dict, agent_id: str, account: str) -> bool:
+    """True if a decision could follow this memory as its policy now: the same check
+    save_memory makes for policy_id (wallet signature verified, end date ahead, ...)."""
+    try:
+        _policy_link(mem["id"], agent_id, account)
+        return True
+    except MemoriaError:
+        return False
+
+
 def _helped(summary: dict) -> bool:
     """True if more agents recorded (with a valid signature) that it helped than failed."""
     return summary["_verified"]["success"] > summary["_verified"]["failure"]
@@ -1269,8 +1280,12 @@ def _helped(summary: dict) -> bool:
 
 async def start_context(agent_id: str, project: str | None = None,
                         account: str = LOCAL) -> dict:
-    """The most important memories this agent may read, for the start of a session: ones
-    that helped before, high-confidence facts, recent decisions and ones shared with it.
+    """The most important memories this agent may read, for the start of a session: active
+    signed policies first, then ones that helped before, high-confidence facts, recent
+    decisions and ones shared with it.
+
+    With a project, policies in the default project are included too: they are the owner's
+    general rules (the website's Sign a Policy page saves them there).
 
     Stale memories and expired shares are left out. At most START_MAX_ITEMS memories and
     START_MAX_CHARS characters; a memory that doesn't fit is left out, never cut short,
@@ -1280,12 +1295,17 @@ async def start_context(agent_id: str, project: str | None = None,
     project = _project_filter(project)  # (left out: every project)
 
     def in_database():  # (run in a worker thread, so other requests aren't held up)
-        def newest(**only) -> list[dict]:
+        def newest(project=project, **only) -> list[dict]:
             return [m for m in db.visible_memories(account, agent_id, project=project,
                                                    fresh=True, limit=START_POOL, **only)
                     if can_see(m, agent_id, account) and not is_stale(m)]
         recent = newest()
-        groups = {"helped_before": newest(latest_outcome="success"),
+        signed = newest(policies=True) + (newest(DEFAULT_PROJECT, policies=True)
+                                          if project else [])
+        policies = {m["id"]: m for m in signed}.values()  # (each one once)
+        groups = {"active_policy": [m for m in policies
+                                    if _is_active_policy(m, agent_id, account)],
+                  "helped_before": newest(latest_outcome="success"),
                   "high_confidence": newest(confidence="high"),
                   "recent_decision": [m for m in recent if _is_decision(m)],
                   "shared_with_you": newest(from_others=True),

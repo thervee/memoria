@@ -74,7 +74,8 @@ AUTO_USE_INSTRUCTIONS = (
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
     "- When working in a named project, pass project (e.g. the folder or git repo name) on "
-    "start_context, find_memory and save_memory; otherwise memories go in default.\n"
+    "start_context, find_memory and save_memory. If you leave project out, start_context "
+    "includes every project, but save_memory saves to default.\n"
     "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
     "- Save at most once per task, and don't save small talk."
 )
@@ -453,20 +454,21 @@ async def start_context(ctx: Context, project: str | None = None) -> dict:
     """Your most important memories, in one small pack. Call it once when a session starts.
 
     No question is needed. It picks from the memories you are allowed to read (your own,
-    plus ones shared with you): ones that helped before (from recorded outcomes),
-    high-confidence facts, recent decisions and memories shared with you. Any places left
+    plus ones shared with you). Active policies signed by a wallet always come first: follow
+    them. Then come memories that helped before (from recorded outcomes), high-confidence facts, recent decisions and memories shared with you. Any places left
     are filled with your most recent memories. Memories past their end date and expired
     shares are left out.
 
     At most 15 memories and about 24,000 characters. Each one has the same fields as in
     find_memory (source, saved_by, saved_at, signed_by, the signature check, outcomes), plus
-    "included_because": "helped_before", "high_confidence", "recent_decision",
-    "shared_with_you" or "recent". "more_available" is true when there is more to find with
+    "included_because": "active_policy", "helped_before", "high_confidence",
+    "recent_decision", "shared_with_you" or "recent". "more_available" is true when there is more to find with
     find_memory or list_memories. When billing is on, this uses 1 action, like find_memory.
 
     Args:
         project: Optional: only this project, e.g. the folder or git repo name you're
-            working in. Left out, every project is included.
+            working in (active policies in the default project are included too). Left
+            out, every project is included.
     """
     agent_id, account = _agent(ctx)
     if demo.is_read_only(account):  # the public demo keys may only use find_memory

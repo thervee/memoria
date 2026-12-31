@@ -705,7 +705,7 @@ def visible_memories(account: str, agent_id: str, *, waiting: bool = False,
                      project: str | None = None,
                      topic_prefixes: list[str] | None = None,
                      confidence: str | None = None, fresh: bool = False,
-                     from_others: bool = False) -> list[dict]:
+                     from_others: bool = False, policies: bool = False) -> list[dict]:
     """Memories this agent may read (its own, plus ones shared with it whose sharing
     hasn't expired), newest first.
 
@@ -713,6 +713,7 @@ def visible_memories(account: str, agent_id: str, *, waiting: bool = False,
     ("customers" matches "customers" and "customers/acme", not "customers-old").
     project: only this project (see project_filter); None means every project.
     fresh: leave out memories past their end date. from_others: only ones shared with it.
+    policies: only ones that could be a signed policy (memoria._policy_link checks them).
     """
     readable, params = _readable_by(account, agent_id)
     sql = [f"SELECT * FROM memories WHERE {readable}"]
@@ -722,6 +723,10 @@ def visible_memories(account: str, agent_id: str, *, waiting: bool = False,
     if fresh:
         sql.append("AND (valid_until IS NULL OR valid_until > ?)")
         params.append(_utc_now())
+    if policies:
+        # (an empty one is NULL in older rows and the JSON text "null" in newer ones)
+        sql.append("AND coalesce(wallet_signature, 'null') != 'null' "
+                   "AND valid_until IS NOT NULL AND coalesce(policy_link, 'null') = 'null'")
     if from_others:
         sql.append("AND agent_id != ?")
         params.append(agent_id)

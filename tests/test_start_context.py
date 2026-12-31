@@ -12,6 +12,7 @@ import demo
 import memoria as m
 import server
 from test_billing import actions, chain, on  # noqa: F401 (fixtures)
+from test_policies import policy, rewrite, save_policy, wallet  # noqa: F401 (fixtures)
 
 
 def run(coro):
@@ -150,6 +151,81 @@ def test_another_account_never_sees_them(store, devs):
     save("Acme's plan.", agent="analyst", account="acme", confidence="high")
     assert start("analyst", account="acme")["count"] == 1
     assert start("analyst", account="globex")["memories"] == []
+
+
+# ---------- active policies come first ----------
+
+def test_an_active_policy_always_comes_first(wallet, policy):
+    helped = save("Restart the worker when the queue sticks.")
+    run(m.record_outcome("alice", helped, "success"))
+    for n in range(20):  # newer, and enough to fill the pack on their own
+        save(f"Fact number {n}.", confidence="high")
+    pack = start()
+    first = pack["memories"][0]
+    assert first["memory_id"] == policy and first["included_because"] == ["active_policy"]
+    assert first["verification"] == "verified"
+    assert first["signed_by"].lower() == wallet.address.lower()
+    assert pack["count"] == m.START_MAX_ITEMS and helped in why(pack)
+
+
+def test_policies_keep_to_the_size_limit(wallet, policy):
+    second = save_policy(wallet)
+    for n in range(12):
+        save(f"{n} " + "x" * 3500, confidence="high")
+    pack = start()
+    assert {x["memory_id"] for x in pack["memories"][:2]} == {policy, second}
+    assert sum(len(json.dumps(x, ensure_ascii=False)) for x in pack["memories"]) \
+        <= m.START_MAX_CHARS
+
+
+def test_an_expired_policy_is_left_out(policy):
+    in_the_past(policy, "valid_until")
+    assert start()["memories"] == []
+
+
+def test_a_wallet_signature_that_does_not_check_out_is_not_a_policy(policy):
+    db.execute("UPDATE memories SET note = 'Trade as much as you like.' WHERE id = ?", (policy,))
+    assert why(start()) == {policy: ["recent"]}
+    assert start()["memories"][0]["verification"] == "NOT verified"
+
+
+def test_only_wallet_signed_memories_with_an_end_date_are_policies(wallet, policy):
+    ends = db.get_memory(policy)["valid_until"][:10]
+    unsigned = save("Trade at most 5 USDG a day.", topic="policy/spending", valid_until=ends)
+    follows = save("Bought 50 USDG of ETH.", policy_id=policy, valid_until=ends)
+    rewrite(policy, wallet, valid_until=None)
+    assert why(start()) == {policy: ["recent"], unsigned: ["recent"],
+                            follows: ["recent_decision"]}
+
+
+def test_a_shared_policy_reaches_the_agents_it_is_shared_with(policy):
+    assert start("bob")["memories"] == []
+    run(m.share_memory("alice", policy, "shared", ["bob"]))
+    assert why(start("bob")) == {policy: ["active_policy", "shared_with_you"]}
+
+
+def test_a_default_policy_also_applies_inside_a_named_project(policy):
+    save("A default note.", confidence="high")
+    here = save("Uses Vite.", project="my-app", confidence="high")
+    pack = start(project="my-app")
+    assert why(pack) == {policy: ["active_policy"], here: ["high_confidence"]}
+    assert pack["memories"][0]["memory_id"] == policy
+
+
+def test_another_projects_policy_stays_out_of_a_named_project(wallet, policy):
+    db.execute("UPDATE memories SET project = 'other-app' WHERE id = ?", (policy,))
+    assert start(project="my-app")["memories"] == []
+
+
+# ---------- leaving project out ----------
+
+def test_without_a_project_start_context_covers_all_and_a_save_goes_to_default(store):
+    assert ("If you leave project out, start_context includes every project, but "
+            "save_memory saves to default.") in server.AUTO_USE_INSTRUCTIONS
+    named = save("Uses Vite.", project="my-app")
+    plain = save("The office is on the third floor.")
+    assert db.get_memory(plain)["project"] == "default"
+    assert set(why(start())) == {named, plain}
 
 
 # ---------- the limits ----------
