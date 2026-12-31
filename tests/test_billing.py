@@ -454,7 +454,8 @@ def test_billing_off_changes_nothing(store, devs, memoria_url):
     assert names == {"save_memory", "find_memory", "list_memories", "update_memory",
                      "share_memory", "delete_memory", "record_outcome", "get_outcomes",
                      "export_memories", "restore_memories", "list_projects",
-                     "list_word_search_topics", "set_word_search_topics", "get_receipt"}
+                     "list_word_search_topics", "set_word_search_topics", "get_receipt",
+                     "start_context"}
 
     async def work(mem):
         await mem.save("Free.", reason="r", topic="t")
@@ -825,7 +826,8 @@ def test_free_payment_tools_use_no_actions(on, billing_url):
                      "search_list_outcomes_export": {"actions": 1, "credits": 0.5},
                      "restore_per_memory": {"actions": 1, "credits": 0.5},
                      "charged": ["save_memory", "update_memory", "find_memory",
-                                 "list_memories", "get_outcomes", "export_memories",
+                                 "list_memories", "start_context", "get_outcomes",
+                                 "export_memories",
                                  "restore_memories"],
                      "free": ["record_outcome", "share_memory", "delete_memory", "get_balance",
                               "wallet_challenge", "link_wallet", "claim_payment",

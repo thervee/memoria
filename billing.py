@@ -10,7 +10,7 @@ How it works:
   - With billing on, save_memory and update_memory use MEMORIA_SAVE_ACTIONS (default 1)
     for a note of up to MEMORIA_LONG_SAVE_CHARS characters (default 1,000) and
     MEMORIA_LONG_SAVE_ACTIONS (default 2) for a longer one; find_memory, list_memories,
-    get_outcomes and export_memories use MEMORIA_SEARCH_ACTIONS (default 1);
+    start_context, get_outcomes and export_memories use MEMORIA_SEARCH_ACTIONS (default 1);
     restore_memories uses MEMORIA_SAVE_ACTIONS per memory restored (see cost_of()).
     record_outcome, share_memory, delete_memory, get_balance, wallet_challenge,
     link_wallet and claim_payment are free. The actions are taken before the work (only if
@@ -102,7 +102,7 @@ SIGNATURE = re.compile(r"^(0x)?[0-9a-fA-F]{130}$")
 CHALLENGE_MINUTES = 10
 NEVER_CHARGED = {identity.LOCAL, demo.ACCOUNT}
 CHARGED_ACTIONS = ("save_memory", "update_memory", "find_memory", "list_memories",
-                   "get_outcomes", "export_memories",
+                   "start_context", "get_outcomes", "export_memories",
                    "restore_memories")  # restore: 1 action per memory restored
 FREE_ACTIONS = ("record_outcome", "share_memory", "delete_memory", "get_balance",
                 "wallet_challenge", "link_wallet", "claim_payment", "list_projects",
@@ -158,7 +158,8 @@ def cost_of(tool: str, size: int = 0) -> int:
     s = settings()
     if tool in ("save_memory", "update_memory"):
         return s["save_actions"] if size <= s["long_save_chars"] else s["long_save_actions"]
-    if tool in ("find_memory", "list_memories", "get_outcomes", "export_memories"):
+    if tool in ("find_memory", "list_memories", "start_context", "get_outcomes",
+                "export_memories"):
         return s["search_actions"]
     if tool == "restore_memories":  # (per memory restored)
         return s["save_actions"]

@@ -63,19 +63,20 @@ def test_all_memory_tools_are_offered():
     assert names == {"save_memory", "find_memory", "list_memories", "update_memory",
                      "share_memory", "delete_memory", "record_outcome", "get_outcomes",
                      "export_memories", "restore_memories", "list_projects",
-                     "list_word_search_topics", "set_word_search_topics", "get_receipt"}
+                     "list_word_search_topics", "set_word_search_topics", "get_receipt",
+                     "start_context"}
 
 
 EXPECTED_AUTO_USE = (
     "Memoria is this agent's long-term, signed memory. Use it automatically, without being "
     "asked:\n"
-    "- At the start of a task, call find_memory once with a short query about the task, and "
-    "use what you find.\n"
+    "- At the start of a session, call start_context once and use what it returns. After "
+    "that, call find_memory only when you need something it didn't include.\n"
     "- When you finish a task or learn something worth keeping (a decision, a fact, an "
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
     "- When working in a named project, pass project (e.g. the folder or git repo name) on "
-    "find_memory and save_memory; otherwise memories go in default.\n"
+    "start_context, find_memory and save_memory; otherwise memories go in default.\n"
     "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
     "- Save at most once per task, and don't save small talk."
 )

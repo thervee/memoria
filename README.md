@@ -62,6 +62,7 @@ this laptop (unlike the dashboard, which is laptop-only and shows everyone's mem
 | Tool | What it does |
 |---|---|
 | `save_memory` | Saves a note or decision, with its reason, topic and confidence (low/medium/high) |
+| `start_context` | A small pack of your most important memories, for the start of a session (see below); optional `project` |
 | `find_memory` | Searches memories by question or topic (can also filter by which agent saved them) |
 | `list_memories` | Lists the memories you can read (your own and ones shared with you), newest first; can filter by topic (including everything under it), who saved it and how many (default 20, max 100) |
 | `update_memory` | Replaces a memory's note with new information; the old version is kept in history |
@@ -77,6 +78,19 @@ this laptop (unlike the dashboard, which is laptop-only and shows everyone's mem
 | `set_word_search_topics` | Adds, removes or replaces your account's word-search-only topic prefixes (up to 50). Free |
 
 Every memory is labelled with: the agent ID that wrote it, when it was saved or updated, its topic and its confidence.
+
+**Starting a session.** Memoria tells every connected agent to call `start_context` once when a
+session starts, so it begins with what it already knows without having to think of a question.
+- It picks from the memories the agent may read: ones that helped before (more signed `success` than
+  `failure` outcomes, and the latest one a `success`), high-confidence facts, recent decisions and
+  memories shared with it. Places left over are filled with its most recent memories.
+- A memory counts as a decision when it follows a signed policy, or when its topic or note says so
+  (words like "decision", "decided", "chose" or "agreed").
+- Memories past their `valid_until` (UTC) and expired shares are left out.
+- At most 15 memories and 24,000 characters in all. A memory that doesn't fit is left out, never cut
+  short, and `more_available` says there is more to find with `find_memory`.
+- Each memory has the same fields as in `find_memory`, plus `included_because` (`helped_before`,
+  `high_confidence`, `recent_decision`, `shared_with_you` or `recent`).
 
 **Outcomes** show whether a memory actually helped. `find_memory` and `list_memories` show an outcome
 summary for every memory (how many successes, failures and mixed results, the latest one, and
@@ -125,7 +139,7 @@ until `MEMORIA_BILLING=on`; with it off, nothing changes and the payment tools a
   same whatever the token does; a payment is credited at the price when it was made.
 - **What it costs:** `save_memory` and `update_memory` cost 1 action for a note of up to 1,000
   characters and 2 actions for a longer one (up to 4,000); `find_memory`, `list_memories`,
-  `get_outcomes` and `export_memories` cost 1 action; `restore_memories` costs 1 action per memory
+  `start_context`, `get_outcomes` and `export_memories` cost 1 action; `restore_memories` costs 1 action per memory
   restored.
   **Free:** `record_outcome`, `share_memory`, `delete_memory`, `get_receipt`, `list_projects`,
   `list_word_search_topics`, `set_word_search_topics`, `get_balance`, `wallet_challenge`,
@@ -321,7 +335,8 @@ A memory can belong to a **project**, so work for one repo or product stays apar
 A project is a short slug: 2 to 40 lowercase letters, numbers and dashes (e.g. `memoria`, `my-app`).
 - `save_memory` takes an optional `project`. Left out, the memory goes in the `default` project,
   so everything saved before projects existed is in `default` and works exactly as before.
-- `find_memory`, `list_memories` and `export_memories` take an optional `project` too. Given, they
+- `find_memory`, `list_memories`, `start_context` and `export_memories` take an optional `project`
+  too. Given, they
   only return that project; left out, they return every project you can read, as before.
 - For a named project, they also include `default` memories whose topic is `project/<slug>` (or
   under it), the label agents used before projects existed. No other `default` memories.

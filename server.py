@@ -67,13 +67,13 @@ ACCOUNT_HEADER = "x-memoria-account"
 AUTO_USE_INSTRUCTIONS = (
     "Memoria is this agent's long-term, signed memory. Use it automatically, without being "
     "asked:\n"
-    "- At the start of a task, call find_memory once with a short query about the task, and "
-    "use what you find.\n"
+    "- At the start of a session, call start_context once and use what it returns. After "
+    "that, call find_memory only when you need something it didn't include.\n"
     "- When you finish a task or learn something worth keeping (a decision, a fact, an "
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
     "- When working in a named project, pass project (e.g. the folder or git repo name) on "
-    "find_memory and save_memory; otherwise memories go in default.\n"
+    "start_context, find_memory and save_memory; otherwise memories go in default.\n"
     "- Never save passwords, API keys, tokens, seed phrases or other secrets.\n"
     "- Save at most once per task, and don't save small talk."
 )
@@ -448,6 +448,34 @@ async def list_memories(ctx: Context, topic: str | None = None, saved_by: str | 
 
 
 @mcp.tool()
+async def start_context(ctx: Context, project: str | None = None) -> dict:
+    """Your most important memories, in one small pack. Call it once when a session starts.
+
+    No question is needed. It picks from the memories you are allowed to read (your own,
+    plus ones shared with you): ones that helped before (from recorded outcomes),
+    high-confidence facts, recent decisions and memories shared with you. Any places left
+    are filled with your most recent memories. Memories past their end date and expired
+    shares are left out.
+
+    At most 15 memories and about 24,000 characters. Each one has the same fields as in
+    find_memory (source, saved_by, saved_at, signed_by, the signature check, outcomes), plus
+    "included_because": "helped_before", "high_confidence", "recent_decision",
+    "shared_with_you" or "recent". "more_available" is true when there is more to find with
+    find_memory or list_memories. When billing is on, this uses 1 action, like find_memory.
+
+    Args:
+        project: Optional: only this project, e.g. the folder or git repo name you're
+            working in. Left out, every project is included.
+    """
+    agent_id, account = _agent(ctx)
+    if demo.is_read_only(account):  # the public demo keys may only use find_memory
+        raise ToolError("The demo key can only use find_memory.")
+    await _run(_project_ok(project))  # a bad project is refused before any charge
+    return await _charged(account, agent_id, "start_context", lambda: memoria.start_context(
+        agent_id, project, account=account))
+
+
+@mcp.tool()
 async def list_projects(ctx: Context) -> dict:
     """List the projects you have memories in (your own, plus ones shared with you).
 
@@ -778,7 +806,7 @@ async def get_balance(ctx: Context) -> dict:
     """How many actions your account has left (also shown as credits), its linked wallets,
     how to pay (the $MEMORIA amount for 1 credit follows the live $MEMORIA price), and what
     costs an action. save_memory and update_memory use 1 action (2 above 1,000 characters);
-    find_memory, list_memories, get_outcomes and export_memories use 1 action;
+    find_memory, list_memories, start_context, get_outcomes and export_memories use 1 action;
     restore_memories uses 1 per memory restored; record_outcome, share_memory,
     delete_memory, get_receipt, get_balance, wallet_challenge, link_wallet and claim_payment are free.
     When staking is on, "staking" shows your account's level (0, 1 or 2) from the $MEMORIA

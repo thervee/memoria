@@ -1241,6 +1241,85 @@ async def list_memories(agent_id: str, topic: str | None = None, saved_by: str |
     return await asyncio.to_thread(in_database)
 
 
+# ---------- start_context: the memories to start a session with ----------
+#
+# A small pack picked from the memories this agent may read, using the same query and
+# permission check as list_memories. Each group below gets its places first; places that
+# are left over are filled from the groups in the same order, then with recent memories.
+
+START_MAX_ITEMS = 15
+START_MAX_CHARS = 24_000  # all the memories together, as JSON (about 6,000 tokens)
+START_POOL = 100          # how many of each group's newest memories are looked at
+START_PLACES = {"helped_before": 4, "high_confidence": 5, "recent_decision": 3,
+                "shared_with_you": 3, "recent": 0}
+DECISION_WORDS = re.compile(r"\b(decisions?|decided?|decides|chose|chosen|agreed)\b", re.I)
+
+
+def _is_decision(mem: dict) -> bool:
+    """Memories have no "decision" label, so go by what's there: the memory follows a
+    signed policy, or its topic or note says something was decided."""
+    return bool(mem.get("policy_link")
+                or DECISION_WORDS.search(f"{mem['topic']}\n{mem['note']}"))
+
+
+def _helped(summary: dict) -> bool:
+    """True if more agents recorded (with a valid signature) that it helped than failed."""
+    return summary["_verified"]["success"] > summary["_verified"]["failure"]
+
+
+async def start_context(agent_id: str, project: str | None = None,
+                        account: str = LOCAL) -> dict:
+    """The most important memories this agent may read, for the start of a session: ones
+    that helped before, high-confidence facts, recent decisions and ones shared with it.
+
+    Stale memories and expired shares are left out. At most START_MAX_ITEMS memories and
+    START_MAX_CHARS characters; a memory that doesn't fit is left out, never cut short,
+    so every note is exactly what was signed.
+    """
+    agent_id = await asyncio.to_thread(check_agent, agent_id, account)
+    project = _project_filter(project)  # (left out: every project)
+
+    def in_database():  # (run in a worker thread, so other requests aren't held up)
+        def newest(**only) -> list[dict]:
+            return [m for m in db.visible_memories(account, agent_id, project=project,
+                                                   fresh=True, limit=START_POOL, **only)
+                    if can_see(m, agent_id, account) and not is_stale(m)]
+        recent = newest()
+        groups = {"helped_before": newest(latest_outcome="success"),
+                  "high_confidence": newest(confidence="high"),
+                  "recent_decision": [m for m in recent if _is_decision(m)],
+                  "shared_with_you": newest(from_others=True),
+                  "recent": recent}
+        known = {m["id"]: m for group in groups.values() for m in group}
+        summaries = _summaries(list(known.values()))
+        groups["helped_before"] = [m for m in groups["helped_before"]
+                                   if _helped(summaries[m["id"]])]
+        ids = {name: [m["id"] for m in _ranked(group, summaries)]
+               for name, group in groups.items()}
+        first = [i for name, places in START_PLACES.items() for i in ids[name][:places]]
+        order = list(dict.fromkeys(first + [i for name in START_PLACES for i in ids[name]]))
+
+        _flag_word_search(list(known.values()), account)
+        picked, size = [], 0
+        for memory_id in order:
+            if len(picked) == START_MAX_ITEMS:
+                break
+            item = _with_outcomes(known[memory_id], summaries[memory_id])
+            why = [name for name in START_PLACES if name != "recent" and memory_id in ids[name]]
+            item["included_because"] = why or ["recent"]
+            item_size = len(json.dumps(item, ensure_ascii=False))
+            if size + item_size <= START_MAX_CHARS:  # (else a smaller one may still fit)
+                picked.append(item)
+                size += item_size
+        return {"memories": picked, "count": len(picked),
+                "more_available": len(picked) < len(order),
+                "project": project, "generated_at": _now()}
+    pack = await asyncio.to_thread(in_database)
+    _log(identity.principal(account, agent_id), "start_context", memories=pack["count"],
+         **({"project": project} if project else {}))
+    return pack
+
+
 async def list_projects(agent_id: str, account: str = LOCAL) -> dict:
     """The projects this agent can see (its own memories plus ones shared with it):
     "default" first, then the rest alphabetically."""

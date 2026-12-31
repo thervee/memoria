@@ -166,6 +166,9 @@ class Memoria:
         return await self._call("list_memories", topic=topic, saved_by=saved_by, limit=limit,
                                 outcome=outcome, **extra)
 
+    async def start_context(self, project=None) -> dict:
+        return await self._call("start_context", project=project)
+
     async def list_projects(self) -> dict:
         return await self._call("list_projects")
 

@@ -703,16 +703,28 @@ def visible_memories(account: str, agent_id: str, *, waiting: bool = False,
                      limit: int | None = None, topic_under: str | None = None,
                      latest_outcome: str | None = None,
                      project: str | None = None,
-                     topic_prefixes: list[str] | None = None) -> list[dict]:
+                     topic_prefixes: list[str] | None = None,
+                     confidence: str | None = None, fresh: bool = False,
+                     from_others: bool = False) -> list[dict]:
     """Memories this agent may read (its own, plus ones shared with it whose sharing
     hasn't expired), newest first.
 
     topic: topics containing this text. topic_under: this topic and everything under it
     ("customers" matches "customers" and "customers/acme", not "customers-old").
     project: only this project (see project_filter); None means every project.
+    fresh: leave out memories past their end date. from_others: only ones shared with it.
     """
     readable, params = _readable_by(account, agent_id)
     sql = [f"SELECT * FROM memories WHERE {readable}"]
+    if confidence:
+        sql.append("AND confidence = ?")
+        params.append(confidence)
+    if fresh:
+        sql.append("AND (valid_until IS NULL OR valid_until > ?)")
+        params.append(_utc_now())
+    if from_others:
+        sql.append("AND agent_id != ?")
+        params.append(agent_id)
     if project:
         in_project, more = project_filter(project)
         sql.append(f"AND {in_project}")

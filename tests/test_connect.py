@@ -82,7 +82,8 @@ def test_bridge_passes_tools_and_calls_through(memoria_url):
                                                  "get_outcomes", "export_memories",
                                                  "restore_memories", "list_projects",
                                                  "list_word_search_topics",
-                                                 "set_word_search_topics", "get_receipt"}
+                                                 "set_word_search_topics", "get_receipt",
+                                                 "start_context"}
         result = await call_tool(None, types.CallToolRequestParams(
             name="save_memory",
             arguments={"note": "Owls hunt at night.", "reason": "test", "topic": "test/birds"}))
