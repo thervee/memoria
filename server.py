@@ -80,7 +80,7 @@ AUTO_USE_INSTRUCTIONS = (
     "- Save at most once per task, and don't save small talk."
 )
 
-__version__ = "0.6.0"  # sent to clients when they connect (see CHANGELOG.md)
+__version__ = "0.6.1"  # sent to clients when they connect (see CHANGELOG.md)
 
 mcp = MCPServer(
     "memoria",
