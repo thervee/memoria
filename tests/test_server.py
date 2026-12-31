@@ -70,8 +70,9 @@ def test_all_memory_tools_are_offered():
 EXPECTED_AUTO_USE = (
     "Memoria is this agent's long-term, signed memory. Use it automatically, without being "
     "asked:\n"
-    "- At the start of a session, call start_context once and use what it returns. After "
-    "that, call find_memory only when you need something it didn't include.\n"
+    "- At the start of a session, call start_context once and use what it returns. Don't "
+    "call find_memory at the start too: call it later, only when you need something "
+    "specific that start_context didn't include.\n"
     "- When you finish a task or learn something worth keeping (a decision, a fact, an "
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
@@ -95,3 +96,6 @@ def test_initialize_tells_every_agent_to_use_memoria_automatically(memoria_url, 
     assert instructions.endswith(EXPECTED_AUTO_USE)
     assert instructions.startswith("Memoria is your long-term memory.")  # kept as it was
     assert server.AUTO_USE_INSTRUCTIONS == EXPECTED_AUTO_USE
+    # Only start_context is for the start: agents told to search then too would pay twice.
+    assert "Before starting work" not in instructions
+    assert instructions.index("start_context") < instructions.index("find_memory")

@@ -67,8 +67,9 @@ ACCOUNT_HEADER = "x-memoria-account"
 AUTO_USE_INSTRUCTIONS = (
     "Memoria is this agent's long-term, signed memory. Use it automatically, without being "
     "asked:\n"
-    "- At the start of a session, call start_context once and use what it returns. After "
-    "that, call find_memory only when you need something it didn't include.\n"
+    "- At the start of a session, call start_context once and use what it returns. Don't "
+    "call find_memory at the start too: call it later, only when you need something "
+    "specific that start_context didn't include.\n"
     "- When you finish a task or learn something worth keeping (a decision, a fact, an "
     "outcome, a mistake to avoid), call save_memory once with a short standalone note, a "
     "clear topic like project/name, and the reason.\n"
@@ -84,8 +85,8 @@ mcp = MCPServer(
     "memoria",
     version=__version__,
     instructions=(
-        "Memoria is your long-term memory. Before starting work, use find_memory to "
-        "check what you (or other agents) already learned about the topic. Save useful "
+        "Memoria is your long-term memory. start_context gives you the most important things "
+        "you (or other agents) already learned; find_memory looks up something specific. Save useful "
         "findings and decisions with save_memory, always with the reason, and with a source "
         "(a URL, transaction hash, file name or short note) whenever you have one. When something "
         "you remembered turns out to be outdated or wrong, use update_memory on it "

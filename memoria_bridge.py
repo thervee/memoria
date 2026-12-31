@@ -29,8 +29,9 @@ from mcp.server.stdio import stdio_server  # noqa: E402
 import identity  # noqa: E402
 import memoria_client  # noqa: E402
 
-FALLBACK_INSTRUCTIONS = ("Memoria is your long-term memory. Use find_memory before starting "
-                         "work and save_memory for findings and decisions, with the reason.")
+FALLBACK_INSTRUCTIONS = ("Memoria is your long-term memory. Call start_context once when a "
+                         "session starts, find_memory later when you need something "
+                         "specific, and save_memory for findings and decisions, with the reason.")
 
 
 def _error(message: str) -> types.CallToolResult:
